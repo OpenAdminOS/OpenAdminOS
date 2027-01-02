@@ -359,9 +359,8 @@ interface GraphRequestInput {
   /**
    * Whether this request is safe to retry on 5xx. POST and PATCH are
    * not idempotent in Graph's general contract — retrying them on a
-   * 500 risks duplicating a write. GET/PUT/DELETE are. 429 is always
-   * retried regardless because Microsoft Graph documents it as a
-   * pure rate-limit signal.
+   * 500 risks duplicating a write. GET/PUT/DELETE are. A 429 permits
+   * a retry unless the request carries a single-attempt receipt.
    */
   idempotent?: boolean;
   /**
@@ -641,7 +640,7 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
         const requestId = response.headers?.get("request-id") ?? response.headers?.get("client-request-id");
         if (requestId) exchange.requestId = requestId;
 
-        // A reviewed create has a single attempt and must never be resubmitted.
+        // A reviewed create or guest disable with a receipt has a single attempt.
         retryable = (!input.receipt && response.status === 429) || (response.status >= 500 && idempotent);
         if (response.status !== 401 && !(retryable && attempt < input.maxRetries)) {
           const requireBody = response.ok && expectJson;

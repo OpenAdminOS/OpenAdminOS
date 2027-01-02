@@ -240,6 +240,18 @@ function count(dir: string, sql: string, ...params: string[]): number {
   }
 }
 
+/** Queue through the terminal write so the report is bound to the fixture's real account. */
+async function queueReport(store: AppStateStore, completed: unknown) {
+  const drain = store.processPendingRunDeliveries;
+  store.processPendingRunDeliveries = async () => {};
+  try {
+    const { runService } = store as unknown as { runService: { persistRunSnapshot(run: unknown): Promise<void> } };
+    await runService.persistRunSnapshot(completed);
+  } finally {
+    store.processPendingRunDeliveries = drain;
+  }
+}
+
 async function fixture(extra: Record<string, unknown> = {}, options: Record<string, unknown> = {}) {
   const dir = await mkdtemp(join(tmpdir(), "openadminos-disconnect-"));
   const statePath = join(dir, "state.json");
@@ -519,9 +531,7 @@ describe("Disconnect redesign: two phases with a removal record", () => {
     const f = await fixture(
       {
         installedAgents: [{ ...agent, delivery: { slack: { enabled: true } } }],
-        runs: [completed],
         connectors: { slack: { config: { defaultChannel: "C1" } } },
-        runDeliveryQueue: [{ id: "run-done:slack", runId: "run-done", connectorId: "slack", attempts: 0, createdAt: "2026-08-01T00:00:00.000Z", nextAttemptAt: "2026-08-01T00:00:00.000Z" }],
       },
       {
         connectorSecretsFor: () => ({
@@ -536,6 +546,7 @@ describe("Disconnect redesign: two phases with a removal record", () => {
       },
     );
     try {
+      await queueReport(f.store, completed);
       const delivering = f.store.processPendingRunDeliveries();
       await until(() => lookedUp);
       const disconnected = f.store.disconnectTenant(tenant.id);
@@ -643,13 +654,12 @@ describe("Disconnect redesign: GPT-6.1-Sol reproductions", () => {
     const completed = { id: "run-done", agentSlug: "fixture", tenantId: tenant.id, status: "completed", queuedAt: "2026-08-01T00:00:00.000Z", finishedAt: "2026-08-01T00:01:00.000Z", trigger: "manual", summary: "Done.", steps: [], logs: [] };
     const f = await fixture({
       installedAgents: [{ ...agent, delivery: { teams: { enabled: true, useDefaultTarget: true } } }],
-      runs: [completed],
       connectors: { teams: { config: { defaultTeamId: "team-1", defaultChannelId: "channel-1" } } },
-      runDeliveryQueue: [{ id: "run-done:teams", runId: "run-done", connectorId: "teams", attempts: 0, createdAt: "2026-08-01T00:00:00.000Z", nextAttemptAt: "2026-08-01T00:00:00.000Z" }],
     });
     (f.store as unknown as { msalClientFor: () => unknown }).msalClientFor = () =>
       fakeMsalClient({ gate: tokenGate.opened, onAcquire: () => (asked = true) });
     try {
+      await queueReport(f.store, completed);
       const delivering = f.store.processPendingRunDeliveries();
       await until(() => asked);
       const disconnected = f.store.disconnectTenant(tenant.id);

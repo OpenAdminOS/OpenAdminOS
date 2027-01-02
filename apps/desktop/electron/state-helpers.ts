@@ -58,6 +58,7 @@ import {
   staleManagedDeviceSyncThresholdDays,
   thresholdIsoDaysBefore,
 } from "./intune-chat/planner.js";
+import { promptPrefix } from "./intune-chat/prompt-prefix.js";
 import { DEVICE_FIELD_WORDS, deviceRowFilters, QUESTION_WORDS } from "./intune-chat/structured-question.js";
 import { withAgentCompatibility } from "./agent-draft-helpers.js";
 import { isOllamaKeptContextFailure } from "../src/shared/ollama-failure.js";
@@ -460,13 +461,6 @@ export function humanizeMsalError(
 
 
 
-export function runNotificationTitle(run: RunRecord): string {
-  if (run.status === "planned") return "Dry run: not applied";
-  if (run.status === "completed") return run.trigger === "schedule" ? "Scheduled agent run completed" : "Agent run completed";
-  if (run.status === "failed") return run.trigger === "schedule" ? "Scheduled agent run failed" : "Agent run failed";
-  return run.status === "cancelled" ? "Agent run cancelled" : "Agent run rejected";
-}
-
 export function isTerminalRunStatus(status: RunRecord["status"]): boolean {
   return (
     status === "planned" ||
@@ -482,7 +476,7 @@ export function isTerminalRunStatus(status: RunRecord["status"]): boolean {
 export function trimForPrompt(value: string, maxLength: number): string {
   const normalized = value.replace(/\r\n/g, "\n").trim();
   if (normalized.length <= maxLength) return normalized;
-  return `${normalized.slice(0, Math.max(0, maxLength - 32)).trimEnd()}\n[truncated locally]`;
+  return `${promptPrefix(normalized, Math.max(0, maxLength - 32)).trimEnd()}\n[truncated locally]`;
 }
 
 
@@ -1377,12 +1371,12 @@ export interface IntuneChatProviderBudget {
 
 
 export function intuneChatProviderBudget(providerId: ProviderId): IntuneChatProviderBudget {
-  if (providerId === "apple-foundation") {
+  if (providerId === "apple-foundation" || providerId === "windows-ai") {
     return {
       limitPerResource: 12,
       maxTokens: 512,
       answerPackLimits: {
-        profile: "apple-foundation-small-context",
+        profile: `${providerId}-small-context`,
         maxRowsReadPerResource: 12,
         maxSampleRowsPerResource: 6,
         maxFindingSampleRows: 6,
@@ -1502,7 +1496,7 @@ export function boundedConversationMemory(
   const format = (message: IntuneChatMessage): string => {
     const text = message.content.trim();
     const bounded = text.length > CHAT_MEMORY_MAX_MESSAGE_CHARS
-      ? `${text.slice(0, CHAT_MEMORY_MAX_MESSAGE_CHARS)} [truncated]`
+      ? `${promptPrefix(text, CHAT_MEMORY_MAX_MESSAGE_CHARS)} [truncated]`
       : text;
     return `${message.role === "user" ? "User" : "Assistant"}: ${bounded}`;
   };

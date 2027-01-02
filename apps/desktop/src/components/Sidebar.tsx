@@ -1,5 +1,6 @@
 import { chatRunStatus } from "../shared/chat-runs";
 import { useChatAttention } from "../state/useChatAttention";
+import { useDailyBrief } from "./DailyBrief";
 import { useLiveChatRuns } from "../state/live-chat-run";
 import { novaHint } from "../shared/nova-keyboard";
 import {
@@ -134,9 +135,12 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const activeTenant = state.activeTenantId
     ? state.tenants.find((tenant) => tenant.id === state.activeTenantId)
     : undefined;
-  const running = state.runs.filter((run) => run.status === "queued" || run.status === "running");
+  const activeRuns = state.runs.filter((run) => (run.tenantId || undefined) === state.activeTenantId);
+  const running = activeRuns.filter((run) => run.status === "queued" || run.status === "running");
   const reviewCount = state.runs.filter((run) => run.status === "awaiting-confirmation").length;
   const { findings, decisions, byConversation } = useChatAttention(state);
+  const { alerts } = useDailyBrief(state);
+  const [alertsOpen, setAlertsOpen] = useState(true);
   const findingCount = findings.length;
   const live = new Set(useLiveChatRuns().filter(run => run.tenantId === state.activeTenantId).map(run => run.conversationId));
   const [decisionsOpen, setDecisionsOpen] = useState(true);
@@ -147,10 +151,10 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
   };
   const runningLabel = useMemo(() => {
     if (running.length !== 1) return `${running.length} runs in progress`;
-    const personaId = running[0]?.tenantId === state.activeTenantId ? running[0]?.office?.personaId : undefined;
+    const personaId = running[0]?.office?.personaId;
     const persona = state.office?.personas.find((entry) => entry.id === personaId);
     return persona ? `${persona.name} is working` : "1 run in progress";
-  }, [running, state.office?.personas, state.activeTenantId]);
+  }, [running, state.office?.personas]);
   const pinned = conversations.filter((conversation) => conversation.pinnedAt);
   const recentGroups = useMemo(() => {
     const groups = new Map<string, typeof conversations>();
@@ -257,6 +261,7 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
             <button
               type="button"
               onClick={toggleSidebar}
+              id="collapse-sidebar"
               aria-label="Collapse sidebar"
               className="app-region-no-drag inline-flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--color-text-muted)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
             >
@@ -308,6 +313,17 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
               ))}
             </SidebarSection>
           ) : null}
+          <span role="status" className="sr-only">{alerts.length > 0 ? `${alerts.length} monitoring alert${alerts.length === 1 ? "" : "s"}` : ""}</span>
+          {alerts.length > 0 && (
+            <SidebarSection label="Monitoring" count={alerts.length} open={alertsOpen} onToggle={() => setAlertsOpen(value => !value)}>
+              {alerts.map(alert => (
+                <button key={alert.id} type="button" onClick={() => navigate(alert.href)} title={alert.detail}
+                  className="block min-h-8 w-full truncate rounded-[8px] px-2.5 text-left text-sm text-[var(--color-warning)] hover:bg-[var(--color-hover)] focus-visible:ring-1">
+                  {alert.title}
+                </button>
+              ))}
+            </SidebarSection>
+          )}
           {pinned.length > 0 ? (
             <SidebarSection
               label="Pinned"
@@ -554,10 +570,10 @@ function ConversationRow({
           </button>
         }
         items={[
-          { id: "pin", label: conversation.pinnedAt ? "Unpin" : "Pin", icon: <IconStar size={11} />, onSelect: onPin },
-          { id: "rename", label: "Rename", icon: <IconChat size={11} />, onSelect: onRename },
-          { id: "move", label: "Move to workspace", icon: <IconHardDrive size={11} />, disabled: conversation.scopeKind === "multi-tenant", onSelect: onMove },
-          { id: "export", label: "Export", icon: <IconDownload size={11} />, onSelect: onExport },
+          { id: "pin", label: conversation.pinnedAt ? "Unpin" : "Pin", icon: <IconStar size={11} />, disabled: conversation.unverifiedOwner, onSelect: onPin },
+          { id: "rename", label: "Rename", icon: <IconChat size={11} />, disabled: conversation.unverifiedOwner, onSelect: onRename },
+          { id: "move", label: "Move to workspace", icon: <IconHardDrive size={11} />, disabled: conversation.unverifiedOwner || conversation.scopeKind === "multi-tenant", onSelect: onMove },
+          { id: "export", label: "Export", icon: <IconDownload size={11} />, disabled: conversation.unverifiedOwner, onSelect: onExport },
           { type: "separator", id: "delete-separator" },
           { id: "delete", label: "Delete", danger: true, onSelect: onDelete },
         ]}

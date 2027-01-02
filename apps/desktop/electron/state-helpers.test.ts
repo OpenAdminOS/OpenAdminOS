@@ -390,6 +390,22 @@ describe("chat sources come from executed tools, not the plan", () => {
     assert.ok(longMemory.length <= CHAT_MEMORY_MAX_CHARS);
     assert.match(longMemory, /latest answer/);
 
+    const longRecord = JSON.stringify({ isMfaCapable: false, note: '["}\\'.repeat(1000) });
+    const bounded = boundedConversationMemory([
+      message(1, "user", `Check [example] {"count":3} then ${longRecord}`),
+      message(2, "assistant", `Review [{"other":1},${longRecord}]`),
+    ]);
+    assert.match(bounded!, /Check \[example\] {"count":3} then/);
+    assert.doesNotMatch(bounded!, /isMfaCapable|other/);
+    assert.equal(bounded!.match(/\[truncated\]/g)?.length, 2);
+    const quoted = JSON.stringify("\n\t" + longRecord);
+    const logged = boundedConversationMemory([
+      message(1, "user", "Review " + quoted),
+      message(2, "assistant", "Received " + JSON.stringify(quoted)),
+    ]);
+    assert.doesNotMatch(logged!, /isMfaCapable/);
+    assert.equal(logged!.match(/\[truncated\]/g)?.length, 2);
+
     assert.equal(boundedConversationMemory([]), undefined);
     assert.equal(boundedConversationMemory([message(1, "assistant", " ", "completed")]), undefined);
 

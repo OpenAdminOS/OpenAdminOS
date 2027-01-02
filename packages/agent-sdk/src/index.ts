@@ -1,3 +1,7 @@
+import type { DeviceCheck, DeviceCheckRequest, DeviceCheckReview } from "./device-check.js";
+import type { RehearsalAction, RehearsalState } from "./network-rehearsal.js";
+export * from "./device-check.js";
+export * from "./network-rehearsal.js";
 import type { LocalModelRuntime } from "./model-catalog.js";
 import type { LocalModelSnapshot } from "./local-model-management.js";
 import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlCaptureConsent, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation } from "./device-control.js";
@@ -18,6 +22,7 @@ export * from "./sophos.js";
 export type ProviderId =
   | "ollama"
   | "apple-foundation"
+  | "windows-ai"
   | "lm-studio"
   | "lemonade"
   | "machines"
@@ -36,6 +41,8 @@ export interface ProviderSummary {
   description: string;
   isLocal: boolean;
   status: ProviderStatus;
+  /** Separate explicit approvals for the signed helper and the optional OS model. */
+  windowsAiSetup?: "install" | "prepare";
   detail?: string;
   /** Ollama can answer, but a capability check for another model was refused. */
   capabilityWarning?: string;
@@ -320,7 +327,7 @@ export interface AgentSummary extends AgentContract {
   settings?: Record<string, unknown>;
   /**
    * Per-install run schedule. When `enabled`, the host fires the agent
-   * automatically every `intervalSeconds`. The desktop host may also
+   * at an interval or a local calendar time. The desktop host may also
    * register a per-user OS scheduler after tenant sign-in so due runs
    * continue while the UI is closed. Absent / disabled = manual-only.
   */
@@ -591,9 +598,21 @@ export interface ScheduleModelDestination {
 
 export type AgentScheduleInput = AgentSchedule & { reviewModelDestination?: boolean };
 
-export interface AgentSchedule {
+/** Local HH:mm in an IANA zone. Sunday is 0. A date is YYYY-MM-DD. */
+export type AgentCalendar =
+  | { time: string; timeZone: string; weekdays: number[]; date?: never }
+  | { time: string; timeZone: string; date: string; weekdays?: never };
+
+export type AgentScheduleTiming =
+  | { intervalSeconds: number; calendar?: never }
+  | { calendar: AgentCalendar; intervalSeconds?: never };
+
+export type AgentSchedule = AgentScheduleTiming & {
   enabled: boolean;
-  intervalSeconds: number;
+  /** Host-owned UTC instant for an enabled calendar schedule. */
+  nextRunAt?: string;
+  /** The overdue calendar slot coalesced into the last attempt. */
+  lastMissedRunAt?: string;
   notifyOnSuccess?: boolean;
   notifyOnFailure?: boolean;
   notifyOnChangeOnly?: boolean;
@@ -1100,6 +1119,8 @@ export interface RunStepRecord {
   runId: string;
   label: string;
   status: RunStepStatus;
+  /** A local report needs attention independently of the agent's result. */
+  deliveryIssue?: "unconfirmed" | "changed" | "unbound";
   detail?: string;
   startedAt?: string;
   finishedAt?: string;
@@ -1164,7 +1185,21 @@ export interface RbacVerification extends ServerRoleReadBack {
   };
 }
 
+/** Observed Entra account state after a reviewed guest cleanup. The apply result remains separate. */
+export interface GuestVerification {
+  status: "matched" | "different" | "unknown";
+  checkedAt: string;
+  detail: string;
+  checks: Array<{
+    actionId: string;
+    status: "matched" | "different" | "unknown";
+    detail: string;
+  }>;
+}
+
 export interface RunRecord {
+  /** Desktop admission scope for local briefing, incident history and read-back. */
+  briefSource?: { homeAccountId: string; connectionId?: string; clientId?: string; mode: "read" | "write" };
   rbacAuditRunId?: string;
   /** Host-observed prompts and unresolved writes, independent of model text. */
   waitingForSignIn?: boolean;
@@ -1173,6 +1208,7 @@ export interface RunRecord {
   writeReview?: { reviewedAt: string; homeAccountId: string; username: string };
   /** Local read-back evidence, separate from the apply outcome and agent output. */
   rbacVerification?: RbacVerification;
+  guestVerification?: GuestVerification;
   /** Pinned when the hardener queues, rechecked before a write or verification. */
   rbacConnection?: { connectionId?: string; homeAccountId: string; clientId?: string };
   /** Recorded with admission. Only a validated link can be used to navigate or attach evidence. */
@@ -1569,7 +1605,23 @@ export type FirstRunCheckpoint =
   | { step: "review"; organizationId: string; agentId: string }
   | { step: "result"; organizationId: string; agentId: string; runId: string };
 
+/** Human-authored notes stay in local storage and out of run and model payloads. */
+export interface IncidentNote {
+  runId: string;
+  agentSlug: string;
+  outcome: string;
+  note: string;
+  updatedAt: string;
+  revision: string;
+}
+
 export interface AppState {
+  /** Latest eligible run per repeated manual check in the active organization. */
+  scheduleSuggestionRunIds?: string[];
+  /** Active scope only. Fetch note text separately when the admin opens it. */
+  incidentSubjects?: string[];
+  /** Enabled schedules assigned to this organization and known to run here. */
+  localScheduleIds?: string[];
   /** The active tenant's structured launch receipts only. Status comes from runs. */
   chatRunLinks?: ChatRunLink[];
   /** Sequence assigned by the desktop host before gathering the snapshot. */
@@ -1676,6 +1728,15 @@ export type IntuneChatMessageStatus =
 export interface IntuneChatConversation {
   id: string;
   title: string;
+  /** Local search result only. Never part of the stored chat or its model history. */
+  searchMatch?: {
+    messageId: string;
+    createdAt: string;
+    role: IntuneChatMessage["role"];
+    excerpt: string;
+  };
+  /** List-only marker for a chat whose tenant evidence has no verified owner. */
+  unverifiedOwner?: boolean;
   createdAt: string;
   updatedAt: string;
   tenantId?: string;
@@ -1746,8 +1807,14 @@ export interface ChatDataTable {
 }
 
 export interface IntuneChatMessage {
+  deviceCheck?: { binding: string; check: DeviceCheck };
+  deviceCheckUnsupported?: true;
   /** One-turn result questions can be retried only from a new preview. Never store selected rows here. */
   resultQuestion?: boolean;
+  /** Navigation only. A second question requires a new preview and selection. */
+  resultRunId?: string;
+  /** Model-free briefings and exact-device checks stay out of subsequent model prompts. */
+  localBrief?: boolean;
   redaction?: RedactionDisclosure;
   dataTables?: ChatDataTable[];
   id: string;
@@ -1764,6 +1831,13 @@ export interface IntuneChatMessage {
   toolTrace?: IntuneChatToolTraceEntry[];
   agentSuggestions?: IntuneChatAgentSuggestion[];
   error?: string;
+  /** Streamed failure details. The prefix length refers to content, so only
+   * one copy of the partial answer is saved. The cause stays in error. */
+  failureParts?: {
+    kind: "provider" | "web-verification";
+    partialLength: number;
+    notices: string[];
+  };
   /** How the question was classified, which decides whether the tenant is checked. */
   questionKind?: IntuneChatQuestionKind;
   /** What ran for this answer, in order, as the timeline shows it. */
@@ -1928,6 +2002,7 @@ export type IntuneChatInvestigationToolName =
   | "query_drift"
   | "resolve_intune_access"
   | "web_search"
+  | MicrosoftAdminTool
   | SophosReadTool
   | SplashtopChatToolName
   | McpChatToolName;
@@ -1939,8 +2014,9 @@ export type IntuneChatInvestigationToolName =
  */
 export type McpChatToolName = `mcp__${string}`;
 
-/** How a catalog MCP server authenticates. Only public servers ship today. */
-export type McpServerAuth = "none";
+/** How a catalog MCP server authenticates. */
+export type McpServerAuth = "none" | "microsoft-sign-in";
+export type MicrosoftAdminTool = "microsoft_graph_suggest_queries" | "microsoft_graph_get" | "microsoft_graph_list_properties";
 
 export interface McpServerToolSummary {
   name: string;
@@ -1990,7 +2066,7 @@ interface McpServerSummaryBase {
 }
 
 export type McpServerSummary = McpServerSummaryBase & (
-  | { kind?: "remote"; url: string; host: string; readOnly: true; auth: McpServerAuth }
+  | { kind?: "remote"; url: string; host: string; readOnly: true; auth: McpServerAuth; organization?: { name: string; connected: boolean } }
   | {
       kind: "local";
       url?: never;
@@ -2735,25 +2811,53 @@ export interface NovaLocalVoicePreferences {
 export interface NovaSpeechStatus {
   preferences?: NovaLocalVoicePreferences;
   source: "builtin" | "servers";
-  model: "auto" | "small" | "turbo";
-  selectedModel: "small" | "turbo";
+  /** TinyASR ships with the app. Whisper Turbo is an optional download. */
+  model: "tinyasr" | "turbo";
+  /** A language code of a pack, or "auto" to detect it for each recording. */
+  language: string;
+  /** Opt in to fetching a missing TinyASR pack for a confidently detected language. */
+  autoDownloadLanguages: boolean;
   gpuAccelerated: boolean;
-  repairNeeded?: boolean;
-  unusedBytes?: number;
+  /** The selected recognizer is part of this build. */
   available: boolean;
+  /** Speech recognition can start. Spoken answers do not depend on it. */
   ready: boolean;
-  totalBytes: number;
-  receivedBytes?: number;
-  error?: string;
+  voice: NovaSpeechDownload;
+  turbo: NovaSpeechDownload;
+  packs: NovaSpeechPack[];
+  /** Size of the Whisper Small model that earlier releases downloaded. */
+  unusedBytes: number;
+  download?: { item: string; receivedBytes: number; totalBytes: number };
+  failure?: { item: string; message: string };
+}
+
+export interface NovaSpeechDownload {
+  installed: boolean;
+  bytes: number;
+  repairNeeded: boolean;
+}
+
+export interface NovaSpeechPack {
+  id: string;
+  languages: string[];
+  bytes: number;
+  bundled: boolean;
+  installed: boolean;
+}
+
+/** Turn a recording into text on this device. Nothing is stored or sent. */
+export interface DictationResult {
+  text: string;
 }
 
 export type NovaRequest =
   | { action: "speech-status" }
   | { action: "speech-preferences"; preferences: NovaLocalVoicePreferences }
   | { action: "vad"; sessionId: string; frames: Float32Array[] }
-  | { action: "speech-install" }
+  | { action: "speech-install"; item: string }
+  | { action: "speech-remove"; item: string }
   | { action: "speech-cancel" }
-  | { action: "speech-configure"; source: NovaSpeechStatus["source"]; model: NovaSpeechStatus["model"] }
+  | { action: "speech-configure"; source: NovaSpeechStatus["source"]; model: NovaSpeechStatus["model"]; language?: string; autoDownloadLanguages?: boolean }
   | { action: "check"; mode: "openai" | "local"; connectivity?: boolean }
   | { action: "status" }
   | { action: "stop" }
@@ -2775,6 +2879,8 @@ export interface NovaResponse {
   screenQuestion?: string;
   speech?: NovaSpeechStatus;
   speechProbabilities?: number[];
+  /** No voice is downloaded, so the window speaks this English answer itself. */
+  systemVoice?: boolean;
   /** Full local result for visual review; never sent to the speech model automatically. */
   displayText?: string;
   pendingAction?: NovaActionPreview;
@@ -3474,6 +3580,8 @@ export interface RunEvidenceSelection {
 }
 
 export interface RunEvidencePreview {
+  /** Count reports expose only host-defined metrics. Device rows remain separate. */
+  summary?: { title: string; fields: Array<{ key: string; label: string; value: number }> };
   runId: string;
   conversationId: string;
   tenantId: string;
@@ -3486,7 +3594,7 @@ export interface RunEvidencePreview {
 }
 
 export interface SendIntuneChatMessageInput {
-  /** Explicit one-turn selection. Main rebuilds the preview from the linked read run. */
+  /** Explicit one-turn selection. Main rebuilds the preview from the original read run. */
   runEvidence?: RunEvidenceSelection;
   conversationId?: string;
   content: string;
@@ -3651,6 +3759,8 @@ export interface SelfTrainingSuggestion {
   source: "chat" | "run" | "settings";
   createdAt: string;
   decidedAt?: string;
+  /** Most recent inclusion in a prompt handed to the provider adapter. */
+  lastIncludedAt?: string;
 }
 
 export interface SelfTrainingInstruction {
@@ -3663,6 +3773,8 @@ export interface SelfTrainingInstruction {
 export interface ResetSelfTrainingInput {
   tenantId?: string;
   agentSlug: string;
+  /** Omit to reset all approved instructions for this agent. */
+  suggestionId?: string;
 }
 
 /** The host OS, normalized for renderer use. */
@@ -3729,12 +3841,11 @@ export interface CompanionInFlightItem {
   route?: string;
 }
 
-export interface CompanionScheduleItem {
+export type CompanionScheduleItem = AgentScheduleTiming & {
   agentSlug: string;
   agentName: string;
   mode: AgentMode;
   nextRunAt: string;
-  intervalSeconds: number;
   lastStatus?: RunStatus;
   changeState?: RunRecord["changeState"];
   route: string;
@@ -4112,6 +4223,10 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   submitSupportIssue(input: SupportIssueSubmissionInput): Promise<SupportIssueSubmissionResult>;
   writeClipboardText(text: string): Promise<void>;
   openMainWindow(route?: string): Promise<void>;
+  /** One local transfer from the menu bar into an empty Chat composer. Never sends the question. */
+  openCompanionDraft(scope: string, content: string): Promise<"placed" | "busy" | "unavailable">;
+  takeCompanionDraft(id: string, scope: string): Promise<string | null>;
+  finishCompanionDraft(id: string, placed: boolean): Promise<void>;
   runDueReadSchedules(): Promise<CompanionRunDueReadSchedulesResult>;
   setCompanionLaunchEnabled(enabled: boolean): Promise<CompanionLaunchSettings>;
   setSandboxedCodeEnabled(enabled: boolean): Promise<SandboxSettings>;
@@ -4140,6 +4255,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    * as it resolves. Local only: loopback ports, local files and processes.
    */
   startModelScan?(scanId?: string): Promise<ModelScanResult>;
+  /** Recheck readiness and confirm a single setup step in the main process. */
+  setupWindowsAi?(): Promise<void>;
   /**
    * Starts Ollama or LM Studio found installed but not running, waits for
    * its loopback endpoint and scans again. `message` explains a failure.
@@ -4189,12 +4306,10 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   sendIntuneChatMessage(
     input: SendIntuneChatMessageInput,
   ): Promise<SendIntuneChatMessageResult>;
-  /**
-   * With no tenant, whether a question would reach the model. A question
-   * blocked on the device needs no hosted confirmation.
-   */
+  openRunConversation?(runId: string): Promise<{ conversation: IntuneChatConversation; preview: RunEvidencePreview }>;
   previewRunEvidence?(conversationId: string, runId: string): Promise<RunEvidencePreview>;
   prepareRunEvidenceConsent?(conversationId: string, content: string, selection: RunEvidenceSelection): Promise<string>;
+  /** Whether a plain desktop Chat question needs the model. Excludes attachments and provider overrides. */
   previewIntuneChatSend?(input: { content: string }): Promise<{ reachesModel: boolean }>;
   /**
    * An opaque fingerprint of where a provider is reached now (its address,
@@ -4203,7 +4318,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    */
   getProviderDestination?(providerId: ProviderId): Promise<string>;
   getLocalModelRecommendations?(refreshHardware?: boolean, runtime?: LocalModelRuntime): Promise<LocalModelSnapshot | undefined>;
-  startLocalModelAction?(ref: string, action: "download" | "measure", runtime?: LocalModelRuntime): Promise<void>;
+  refreshLocalModelCatalog?(): Promise<void>;
+  startLocalModelAction?(ref: string, action: "download" | "measure", runtime?: LocalModelRuntime, version?: number): Promise<void>;
   cancelLocalModelAction?(ref: string, runtime?: LocalModelRuntime): Promise<void>;
   onLocalModelChange?(listener: (snapshot: LocalModelSnapshot) => void): () => void;
   /** Reads metadata for a local model without loading it or sending a prompt. */
@@ -4243,6 +4359,9 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   novaScreen(request: NovaScreenRequest): Promise<NovaScreenResponse>;
   novaCall?(request: NovaCallRequest): Promise<NovaCallUpdate | undefined>;
   onNovaCallChanged?(listener: (view: NovaCallUpdate) => void): () => void;
+  /** Recognize a 16 kHz mono WAV of at most one minute with the bundled model. */
+  dictate(audio: Uint8Array, onDownload?: (language: string) => void): Promise<DictationResult>;
+  cancelDictation(): Promise<void>;
   novaWindow(
     action: "ready" | "ready-main" | "claim" | "claim-typed" | "hide" | "open-main" | "open-page" | "take-conversation" | "shortcut-error" | "element-picker-shortcut-error" | "microphone-settings" | "draft-screen-question" | "take-screen-question",
     payload?: string,
@@ -4577,10 +4696,15 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   askOfficePersona?(input: { id: string; question: string }): Promise<OfficeState>;
   startRun(agentSlug: string, options?: StartRunOptions): Promise<RunRecord>;
   getRun(id: string): Promise<RunRecord | undefined>;
+  /** Display only. The desktop derives the affected IDs from the saved run. */
+  resolveMfaAccountNames?(runId: string): Promise<MfaAccountNames>;
+  cancelMfaAccountNames?(): Promise<void>;
   confirmRun(runId: string, phrase: string): Promise<RunRecord>;
   checkRbacVerification?(runId: string, action: "read" | "close"): Promise<void>;
   rejectRun(runId: string): Promise<RunRecord>;
   markRunReviewed?(runId: string): Promise<void>;
+  listIncidentNotes?(scope: string): Promise<IncidentNote[]>;
+  saveIncidentNote?(scope: string, runId: string, note: string | null, revision?: string): Promise<IncidentNote[]>;
   /**
    * Soft-cancel a running or queued run. The run is immediately marked
    * as `cancelled` in state and the UI stops receiving progress
@@ -4666,10 +4790,12 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   /**
    * Persist a per-install run schedule for the named agent. Pass `null`
    * to remove the schedule (i.e. revert to manual-only). The host's
-   * scheduler fires the agent every `intervalSeconds`; with OS scheduler
+   * scheduler fires the agent at the selected interval or calendar time; with OS scheduler
    * enabled, OpenAdminOS can run due schedules while the UI is closed.
   */
   updateAgentSchedule(slug: string, schedule: AgentScheduleInput | null): Promise<AppState>;
+  /** Opens a fresh target and report preview. Only approval can start a resend. */
+  reviewRunDelivery(runId: string, stepId: string): Promise<void>;
   /**
    * Persist per-agent Microsoft Teams delivery. Pass null to remove
    * the route. Delivery posts terminal run reports through the Teams
@@ -4751,6 +4877,10 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    * writable user-agents directory. The agent appears in the registry
    * immediately, ready to install.
    */
+  reviewDeviceCheck(request: DeviceCheckRequest): Promise<DeviceCheckReview>;
+  saveDeviceCheck(request: DeviceCheckRequest, fingerprint: string): Promise<void>;
+  dismissScheduleSuggestion(runId: string): Promise<void>;
+  rehearseAgentNetwork?(action: RehearsalAction): Promise<RehearsalState>;
   saveAgentDraft(yamlSource: string): Promise<AppState>;
   /** Replace the manifest for an existing user-authored agent. */
   updateUserAgentDraft(slug: string, yamlSource: string): Promise<AppState>;
@@ -5219,6 +5349,10 @@ export interface DirectoryChoice {
 export type DirectoryLookup =
   | { status: "ok"; items: DirectoryChoice[] }
   | { status: "no-tenant" | "consent" | "error"; message: string };
+
+export type MfaAccountNames =
+  | { status: "ok"; accounts: { id: string; name: string }[] }
+  | { status: "unavailable" | "permission" | "sign-in" | "error" };
 
 export type AgentSettingsPrecheck =
   | { ok: true; summary: string; actionsCount: number; skipped: string[]; approvers?: number }
@@ -5691,6 +5825,16 @@ export const providerCatalog: readonly ProviderSummary[] = [
     isLocal: true,
     status: "available",
     detail: "Waiting for connection check",
+    models: [],
+  },
+  {
+    id: "windows-ai",
+    name: "Windows AI",
+    description:
+      "Use the Windows language model (Phi Silica on supported Copilot+ PCs). Prompts and answers stay on this device. Text only.",
+    isLocal: true,
+    status: "not-checked",
+    detail: "Waiting for Windows AI availability check",
     models: [],
   },
   {
@@ -6189,6 +6333,8 @@ export interface AgentConnectorRequirement {
 // are wrapped by the runtime in `ConnectorRemoteError` with
 // `recovery: 'fatal'` so every failure has a designed state.
 
+export { connectorFailedToConnect } from "./connector-transport.js";
+
 export type ConnectorRecovery = "retry" | "reauth" | "reconfigure" | "fatal";
 
 export interface ConnectorErrorArgs {
@@ -6313,6 +6459,7 @@ export function defineConnector<TCapabilities>(
  */
 export interface PendingConnectorConfirmation {
   requestId: string;
+  reportResend?: boolean;
   runId: string;
   stepId: string;
   connectorId: string;

@@ -30,6 +30,14 @@ const mcpTrace = (serverName: string): IntuneChatToolTraceEntry => ({
 const cacheTrace: IntuneChatToolTraceEntry = { id: "t2", tool: "query_cache", params: {}, resultSummary: "", durationMs: 1, createdAt: "", completedAt: "" };
 
 describe("step summary", () => {
+  it("counts only Microsoft GET results and shows exactly the signed-in query", () => {
+    const signed = step({ kind: "mcp", origin: "graph", originLabel: "mcp.svc.cloud.microsoft", sent: '{"relativeUrl":"/users"}' });
+    expect(egressEntries([signed])).toEqual([{ origin: "graph", where: signed.originLabel, what: ["Graph queries"], items: [signed.sent] }]);
+    expect(egressEntries([{ ...signed, status: "failed", sent: undefined }])).toEqual([]);
+    expect(usedTenantEvidence({ toolTrace: [{ ...cacheTrace, tool: "microsoft_graph_suggest_queries" }] })).toBe(false);
+    expect(usedTenantEvidence({ toolTrace: [{ ...cacheTrace, tool: "microsoft_graph_get" }] })).toBe(true);
+    expect(usedTenantEvidence({ toolTrace: [{ ...cacheTrace, tool: "microsoft_graph_get", error: "Denied" }] })).toBe(false);
+  });
   it("names what left the device and where, from the steps", () => {
     const summary = summarizeSteps({
       steps: [

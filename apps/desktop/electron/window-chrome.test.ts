@@ -23,18 +23,22 @@ describe("Linux window startup", () => {
   it("waits for window readiness before opening the normal or reset recovery window", () => {
     const startup = main.split('app.on("second-instance"')[1];
     assert.ok(startup);
-    const normalStartup = startup.split("void readyForWindows.then(async () => {")[1];
+    const normalStartup = startup.split("const initializing = readyForWindows.then(async () => {")[1];
     assert.ok(normalStartup);
-    assert.match(normalStartup, /createWindow\(\{ show: true, route: LOCAL_RESET_INCOMPLETE_ROUTE/);
-    assert.match(normalStartup, /createWindow\(\{\s*show: true,\s*\.\.\.\(smokeRoute/);
+    assert.match(normalStartup, /registerStorelessIpcHandlers\(\);[\s\S]*await createWindow\(\{ show: true, route: LOCAL_RESET_INCOMPLETE_ROUTE/);
+    assert.match(normalStartup, /registerIpcHandlers\(readDevicePolicy\);[\s\S]*await launchMainWindow\(smokeRoute, "startup"\)/);
   });
 
-  it("waits for window readiness before handling a second instance", () => {
-    const secondInstance = main.split("void readyForWindows.then(async () => {")[0];
-    assert.match(
-      secondInstance,
-      /app\.on\("second-instance", async \(_event, argv\) => \{\s*await readyForWindows;[\s\S]*createWindow\(/,
-    );
+  it("waits for application initialization before handling a second instance", () => {
+    const secondInstance = main.split('app.on("second-instance"')[1].split("const initializing =")[0];
+    assert.match(secondInstance, /await waitForStartup\(background\)[\s\S]*requestMainWindow\(\);/);
+    assert.match(main, /const waitForStartup = desktopStartup\(initializing,/);
+  });
+
+  it("listens for Finder activation before recovery and uses the visible launch path", () => {
+    const early = main.split("const initializing = readyForWindows.then")[0];
+    assert.match(early, /app\.on\("activate", \(\) => void handleLaunchRequest\(false, false\)\)/);
+    assert.match(early, /async function handleLaunchRequest[\s\S]*await waitForStartup\(background\)[\s\S]*requestMainWindow\(\);/);
   });
 });
 

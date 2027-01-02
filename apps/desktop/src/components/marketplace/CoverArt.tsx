@@ -119,6 +119,7 @@ const ART: Record<string, Art> = {
 
 /** Fixed art for the catalog servers; agents get theirs from a hash of the slug. */
 const FIXED: Record<string, { ink: string; art: string }> = {
+  "microsoft-it-admins": { ink: "teal", art: "devices" },
   "microsoft-learn": { ink: "ink", art: "layers" },
   "kql-search": { ink: "teal", art: "waves" },
   intuneautomation: { ink: "ochre", art: "keys" },

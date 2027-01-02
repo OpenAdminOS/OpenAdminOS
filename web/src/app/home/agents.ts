@@ -5,14 +5,18 @@ import registryIndex from "~/generated/registry-index.json";
 
 export interface RegistryAgent {
   name: string;
+  description: string;
   mode: "read" | "write";
   scopes: readonly string[];
+  services: readonly string[];
 }
 
 export const REGISTRY_AGENTS: readonly RegistryAgent[] = registryIndex.agents.map(
   (agent) => ({
     name: agent.name,
+    description: agent.description,
     mode: agent.mode === "write" ? "write" : "read",
     scopes: agent.scopes,
+    services: agent.services,
   }),
 );

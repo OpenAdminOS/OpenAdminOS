@@ -1,6 +1,7 @@
 import { MemoryRouter } from "react-router";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { HostedRedactionResidueError } from "@openadminos/runtime";
 import { classifyGraphAccessDenied, contextTooSmallMessage, type ContextTooSmallFailure, type GraphAccessContext, type GraphAccessDenial, type RunRecord } from "@openadminos/agent-sdk";
 import { RunFailureRemediation } from "./RunFailureRemediation";
 
@@ -14,6 +15,29 @@ function legacyDenial(context: GraphAccessContext = {}): GraphAccessDenial {
 
 describe("Graph run failure recovery", () => {
   const base: RunRecord = { id: "run", agentSlug: "test", status: "failed", queuedAt: "2026-11-01T00:00:00Z", error: 'Graph responded with HTTP 403 for https://graph.microsoft.com/v1.0/users: {"error":{"code":"Forbidden","message":"You cannot perform the requested operation, required scopes are missing in the token."}}', steps: [], logs: [] };
+
+  it("keeps actionable text at the end of a safe error and omits technical exceptions", () => {
+    const error = "The service refused the request. Before running the report again, check the permissions granted to this organization for DeviceManagementManagedDevices.Read.All.";
+    const view = render(<RunFailureRemediation run={{ ...base, error }} />);
+    expect(screen.getByText(error)).toBeVisible();
+    view.rerender(<RunFailureRemediation run={{ ...base, error: "Failure\n    at /home/user/example.js:42" }} />);
+    expect(view.container.textContent).not.toContain("/home/user");
+    expect(screen.getByText(/No logs were recorded. Check the agent configuration/)).toBeVisible();
+    expect(screen.queryByText(/Check the logs in Run details/)).toBeNull();
+    view.rerender(<RunFailureRemediation run={{ ...base, error, logs: [
+      { id: "log-1", runId: base.id, timestamp: base.queuedAt, level: "error", message: "Request failed" },
+    ] }} />);
+    expect(screen.getByText(/Check the logs in Run details/)).toBeVisible();
+  });
+
+  it("links a blocked request to Redaction without suggesting a public issue", () => {
+    const error = new HostedRedactionResidueError("Codex").message;
+    render(<MemoryRouter><RunFailureRemediation run={{ ...base, error }} /></MemoryRouter>);
+    expect(screen.getByText(error)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Review redaction settings" })).toHaveAttribute("href", "/settings/privacy?target=redaction");
+    expect(screen.queryByText(/public GitHub issue/)).toBeNull();
+    expect(screen.queryByText(/Check the logs/)).toBeNull();
+  });
 
   it.each([
     ["missing-consent", { requiredScopes: ["User.Read.All"], grantedScopes: [] }, "Graph consent required"],
@@ -80,7 +104,7 @@ it.each([
   render(<RunFailureRemediation run={run} />);
   expect(screen.getByText(title)).toBeInTheDocument();
   expect(screen.queryByText("Request timed out")).not.toBeInTheDocument();
-  expect(screen.queryByText("No matching playbook")).not.toBeInTheDocument();
+  expect(screen.queryByText("What to check")).not.toBeInTheDocument();
 });
 
 it("gives a prompt that does not fit the model its own recovery from the typed reason", () => {
@@ -96,7 +120,7 @@ it("gives a prompt that does not fit the model its own recovery from the typed r
   expect(screen.getByText("Prompt larger than the model's context")).toBeInTheDocument();
   expect(container.textContent).toContain("41,220 tokens of context and openadminos/openadmin-8b:latest accepts 16,384");
   expect(container.textContent).toContain("switch to a hosted provider");
-  expect(screen.queryByText("No matching playbook")).not.toBeInTheDocument();
+  expect(screen.queryByText("What to check")).not.toBeInTheDocument();
   expect(screen.queryByText("Model not pulled")).not.toBeInTheDocument();
   expect(container.textContent).not.toContain("!");
 });
@@ -123,7 +147,7 @@ it.each([
   render(<RunFailureRemediation run={run} />);
   expect(screen.getByText("Ollama context too small")).toBeInTheDocument();
   expect(screen.queryByText("Model not pulled")).not.toBeInTheDocument();
-  expect(screen.queryByText("No matching playbook")).not.toBeInTheDocument();
+  expect(screen.queryByText("What to check")).not.toBeInTheDocument();
 });
 
 it("still matches a model that is not pulled", () => {
@@ -140,7 +164,7 @@ it.each([
   const run: RunRecord = { id: "run", agentSlug: "test", status: "failed", queuedAt: "2026-11-01T00:00:00Z", steps: [], logs: [], error };
   render(<RunFailureRemediation run={run} />);
   expect(screen.getByText("Ollama did not report the model's context limit")).toBeInTheDocument();
-  expect(screen.queryByText("No matching playbook")).not.toBeInTheDocument();
+  expect(screen.queryByText("What to check")).not.toBeInTheDocument();
   expect(screen.queryByText("Model not pulled")).not.toBeInTheDocument();
 });
 
@@ -151,7 +175,7 @@ it.each([
   const run: RunRecord = { id: "run", agentSlug: "test", status: "failed", queuedAt: "2026-11-01T00:00:00Z", steps: [], logs: [], error };
   render(<RunFailureRemediation run={run} />);
   expect(screen.getByText("Ollama did not report the model's context limit")).toBeInTheDocument();
-  expect(screen.queryByText("No matching playbook")).not.toBeInTheDocument();
+  expect(screen.queryByText("What to check")).not.toBeInTheDocument();
 });
 
 it("does not read incidental `ollama pull` text as a missing model", () => {
@@ -277,7 +301,7 @@ it("gives a memory failure on the context retry the context playbook", () => {
   const run: RunRecord = { id: "run", agentSlug: "test", status: "failed", queuedAt: "2026-11-01T00:00:00Z", steps: [], logs: [], error: "Ollama context size too small: This request needs 40,652 tokens of context, but Ollama could not load gpt-oss:20b with 45,056, usually because free memory ran out. Ollama said: model requires more system memory (24.1 GiB) than is available (12.0 GiB)" };
   render(<RunFailureRemediation run={run} />);
   expect(screen.getByText("Ollama context too small")).toBeInTheDocument();
-  expect(screen.queryByText("No matching playbook")).not.toBeInTheDocument();
+  expect(screen.queryByText("What to check")).not.toBeInTheDocument();
 });
 
 it("does not read incidental `is not pulled` text as a missing model", () => {
@@ -357,7 +381,7 @@ it.each([
   const run: RunRecord = { id: "run", agentSlug: "test", status: "failed", queuedAt: "2026-11-01T00:00:00Z", steps: [], logs: [], error, accessDenial };
   render(<RunFailureRemediation run={run} />);
   expect(screen.getByText("LM Studio context too small")).toBeInTheDocument();
-  expect(screen.queryByText("No matching playbook")).not.toBeInTheDocument();
+  expect(screen.queryByText("What to check")).not.toBeInTheDocument();
   for (const title of [accessDenial.title, "Tenant token expired", "Manifest validation failed", "Request timed out", "Ollama context too small"]) {
     expect(screen.queryByText(title)).not.toBeInTheDocument();
   }
@@ -412,7 +436,7 @@ it("explains a reasoning-only Ollama reply instead of suggesting a model pull", 
   render(<RunFailureRemediation run={run} />);
   expect(screen.getByText("Model reasoned without answering")).toBeInTheDocument();
   expect(screen.queryByText("Model not pulled")).not.toBeInTheDocument();
-  expect(screen.queryByText("No matching playbook")).not.toBeInTheDocument();
+  expect(screen.queryByText("What to check")).not.toBeInTheDocument();
 });
 
 it.each([
@@ -451,7 +475,7 @@ it.each([
   render(<RunFailureRemediation run={run} />);
   expect(screen.getByText("Model reasoned without answering")).toBeInTheDocument();
   expect(screen.queryByText("Model not pulled")).not.toBeInTheDocument();
-  expect(screen.queryByText("No matching playbook")).not.toBeInTheDocument();
+  expect(screen.queryByText("What to check")).not.toBeInTheDocument();
 });
 
 describe.each([
@@ -475,7 +499,7 @@ describe.each([
     expect(screen.getByText(run.summary!)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Prepare the change again" })).toHaveAttribute("href", `/connections?connect=${connection}`);
     expect(screen.getByRole("button", { name: check })).toBeInTheDocument();
-    expect(screen.queryByText("No matching playbook")).not.toBeInTheDocument();
+    expect(screen.queryByText("What to check")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Report this failure" })).not.toBeInTheDocument();
   });
 });

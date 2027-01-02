@@ -25,6 +25,24 @@ describe("Agents schedule actions", () => {
     expect(screen.getByRole("button", { name: `Edit the schedule of ${agent.name}` })).toBeInTheDocument();
   });
 
+  it("shows a saved calendar slot in its zone and excludes future dates and remote schedules from batches", async () => {
+    const user = userEvent.setup();
+    const timing = { enabled: true, organizationId: "org-tenant-1", calendar: {
+      date: "2092-01-19", time: "07:15", timeZone: "America/New_York",
+    }, nextRunAt: "2092-01-19T12:15:00.000Z" };
+    const agent = createMockAgent({ mode: "read", id: "local", schedule: timing });
+    const remote = createMockAgent({ id: "remote", slug: "remote", mode: "read", schedule: {
+      enabled: true, organizationId: timing.organizationId, intervalSeconds: 900, lastScheduledRunAt: "2020-01-01T00:00:00.000Z",
+    } });
+    const state = createMockAppState({ installedAgents: [agent, remote], localScheduleIds: ["local"] });
+    renderRoute(<Agents />, { path: "/agents", route: "/agents?filter=scheduled", bridge: makeMockBridge({}, state) });
+    expect(await screen.findByText("Once on 2092-01-19 at 07:15 (America/New_York). Contoso IT")).toBeVisible();
+    expect(screen.getByText("Next run 2092-01-19 at 07:15 (America/New_York). Results stay in Runs.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Schedule actions" }));
+    expect(screen.getByRole("menuitem", { name: "Run due now (0)" })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: "Run intervals and due calendar schedules" })).toBeDisabled();
+  });
+
   it("says schedules are paused while no organization is active", async () => {
     const user = userEvent.setup();
     const scheduledAgent = createMockAgent({
@@ -84,6 +102,32 @@ describe("Agents schedule actions", () => {
     expect(vi.mocked(bridge.startRun).mock.calls[0]?.[0]).toBe("mine");
     // A scheduled start, so the host checks the schedule's organization.
     expect(vi.mocked(bridge.startRun).mock.calls[0]?.[1]).toEqual({ trigger: "schedule" });
+  });
+
+  it("continues after refused calendar starts and reports each refusal with the queued count", async () => {
+    const user = userEvent.setup();
+    const due = { enabled: true, organizationId: "org-tenant-1" };
+    const calendar = {
+      ...due, calendar: { date: "2020-01-01", time: "07:15", timeZone: "UTC" }, nextRunAt: "2020-01-01T07:15:00.000Z",
+    };
+    const interval = { ...due, intervalSeconds: 900, lastScheduledRunAt: calendar.nextRunAt };
+    const installedAgents = ["Busy", "Taken", "Ready", "Interval"].map((name, i) =>
+      createMockAgent({ id: name, slug: name, name, mode: "read", scopes: [], schedule: i < 3 ? calendar : interval }));
+    const startRun = vi.fn()
+      .mockRejectedValueOnce(new Error("Error invoking remote method 'openadminos:start-run': ScheduleUnavailableError: This agent already has an active run. Review it in Runs."))
+      .mockRejectedValueOnce(new Error("This schedule is not due. Check its next run in Agents."))
+      .mockResolvedValue({ status: "queued" });
+    const bridge = makeMockBridge({ startRun }, createMockAppState({ installedAgents }));
+    renderRoute(<Agents />, { path: "/agents", route: "/agents?filter=scheduled", bridge });
+    await user.click(await screen.findByRole("button", { name: "Schedule actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Run due now (4)" }));
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("2 scheduled runs queued. 2 skipped.");
+    expect(notice).toHaveTextContent("Busy · This agent already has an active run. Review it in Runs.");
+    expect(notice).toHaveTextContent("Taken · This schedule is not due. Check its next run in Agents.");
+    expect(startRun.mock.calls.map(([slug]) => slug)).toEqual(["Busy", "Taken", "Ready", "Interval"]);
+    await user.click(within(notice).getByRole("button", { name: "Dismiss" }));
+    expect(notice).not.toBeInTheDocument();
   });
 
   it("shows the host refusal when the organization changes during a batch", async () => {
@@ -152,7 +196,8 @@ describe("Agents schedule actions", () => {
     expect(await screen.findByRole("tab", { name: "Schedules" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tab", { name: "Installed" })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Browse" })).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Search installed agents…")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Search scheduled agents…")).toBeInTheDocument();
+    expect(screen.getByText("0 of 0 scheduled agents")).toBeInTheDocument();
     // The tab already says Schedules (design round).
     expect(screen.queryByText("Scheduled only")).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Team" })).not.toBeInTheDocument();

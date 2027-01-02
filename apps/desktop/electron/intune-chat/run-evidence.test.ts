@@ -46,6 +46,156 @@ function fixture(t: import("node:test").TestContext, hosted = false) {
   return { db, chat, run, result, state, host, service: new IntuneChatService(host), prompts, tenant, provider };
 }
 
+function mfaFixture(t: import("node:test").TestContext, hosted = false) {
+  const f = fixture(t, hosted);
+  f.tenant.grantedScopes = ["graph:AuditLog.Read.All", "graph:IdentityRiskyUser.Read.All", "graph:Policy.Read.All"];
+  // The audit returns single-row count tables alongside account and policy details.
+  const result = {
+    overview: [{ reported: "35", capable: 7, notCapable: 28, capabilityUnknown: 0, privateCount: 12345 }],
+    gapBreakdown: [{ notRegistered: 28, registeredButNotCapable: 0, registrationUnknown: 0, admins: 3, guests: 3 }],
+    usersWithoutUsableMfa: [{ id: "private-user", userPrincipalName: "private@example.org" }],
+    policyOverview: [{ policies: 3, enabled: 1, reportOnly: 2, disabled: 0, mfaStrengthsAllStates: 0, alternativeGrantsAllStates: 0 }],
+    policiesWithBuiltInMfa: [{ enabled: 0, reportOnly: 0, disabled: 0 }],
+    mfaGrantPolicies: [{ id: "private-policy" }],
+  };
+  const run: RunRecord = {
+    ...f.run, id: "audit", agentSlug: "mfa-gap-audit", trigger: "manual", chatSource: undefined,
+    briefSource: { mode: "read", homeAccountId: f.tenant.homeAccountId!, connectionId: f.tenant.connectionId },
+    summary: "private prose", result,
+  };
+  f.state.runs.push(run);
+  return { ...f, run, result, calls: recordGraphRequests(f.host) };
+}
+
+test("opening a standalone MFA audit reuses its own chat without a question, model call or tenant read", async t => {
+  const { db, service, chat, run, prompts, calls } = mfaFixture(t);
+  await assert.rejects(service.previewRunEvidence(chat.id, run.id));
+  assert.equal(db.listConversations().length, 1);
+  const { conversation, preview } = await service.openRunConversation(run.id);
+  assert.notEqual(conversation.id, chat.id);
+  assert.equal(conversation.tenantId, run.tenantId);
+  assert.equal((await service.openRunConversation(run.id)).conversation.id, conversation.id);
+  assert.deepEqual(await service.previewRunEvidence(conversation.id, run.id), preview);
+  assert.equal(preview.summary?.title, "MFA gap audit");
+  assert.equal(preview.total, 18);
+  assert.deepEqual(preview.rows, []);
+  assert.deepEqual(preview.summary?.fields[0], { key: "r0", label: "Reported accounts", value: 35 });
+  assert.doesNotMatch(JSON.stringify(preview), /private|12345|example\.org/);
+  assert.deepEqual(db.listMessages(conversation.id), []);
+  assert.deepEqual(db.listToolCalls(conversation.id), []);
+  await assert.rejects(service.previewRunEvidence(chat.id, run.id));
+  db.deleteConversation(conversation.id);
+  await assert.rejects(service.previewRunEvidence(conversation.id, run.id));
+  assert.equal(db.listConversations().length, 1);
+  assert.notEqual((await service.openRunConversation(run.id)).conversation.id, conversation.id);
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(calls, []);
+});
+
+test("old, unbound, write and stale MFA reports cannot fall back to ordinary Chat", async t => {
+  const { db, service, run, state, tenant, result, prompts, calls } = mfaFixture(t);
+  const binding = run.briefSource!;
+  for (const change of [
+    { briefSource: undefined }, { briefSource: { ...binding, mode: "write" } }, { dryRun: true },
+    { tenantId: "other" }, { finishedAt: "invalid" }, { status: "failed" },
+  ] satisfies Partial<RunRecord>[]) {
+    state.runs = [{ ...run, ...change }];
+    await assert.rejects(service.openRunConversation(run.id));
+  }
+  assert.equal(db.listConversations().length, 1);
+  state.runs = [run];
+  const { conversation, preview } = await service.openRunConversation(run.id);
+  const runEvidence = { runId: run.id, digest: preview.digest, rowIds: ["r2"] };
+  const send = () => service.streamIntuneChatMessage({
+    conversationId: conversation.id, content: "Explain the MFA gap", runEvidence,
+  }, () => {});
+  const grants = tenant.grantedScopes!;
+  for (const scope of ["graph:AuditLog.Read.All", "graph:Policy.Read.All"]) {
+    tenant.grantedScopes = grants.filter(grant => grant !== scope);
+    await assert.rejects(send, /permissions/);
+  }
+  tenant.grantedScopes = grants;
+  tenant.homeAccountId = "other";
+  await assert.rejects(send, /account/);
+  tenant.homeAccountId = binding.homeAccountId;
+  tenant.connectionId = "reconnected";
+  await assert.rejects(send, /connection/);
+  tenant.connectionId = binding.connectionId;
+  result.overview[0]!.notCapable++;
+  await assert.rejects(send, /changed/);
+  state.runs = [];
+  await assert.rejects(send, /changed/);
+  assert.deepEqual(db.listMessages(conversation.id), []);
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(calls, []);
+});
+
+test("a hosted MFA question requires single-use consent and sends only the selected counts", async t => {
+  const { service, run, db, tenant, provider, prompts, calls } = mfaFixture(t, true);
+  const { conversation, preview } = await service.openRunConversation(run.id);
+  const content = "What should I prioritize based on these counts?";
+  const runEvidence = { runId: run.id, digest: preview.digest, rowIds: ["r2", "r7"] };
+  const input = { conversationId: conversation.id, content, runEvidence };
+  await assert.rejects(service.prepareRunEvidenceConsent(conversation.id, "Enable MFA for these admins", runEvidence), /read-only/);
+  const consent = {
+    tenantId: tenant.id, providerId: provider.id, model: "mock", acknowledgedAt: new Date().toISOString(),
+    runEvidence, runEvidenceOfferId: await service.prepareRunEvidenceConsent(conversation.id, content, runEvidence),
+  };
+  const send = (change: Partial<SendIntuneChatMessageInput> = {}) =>
+    service.streamIntuneChatMessage({ ...input, hostedProviderConsent: consent, ...change }, () => {});
+  await assert.rejects(send({ hostedProviderConsent: undefined }));
+  await assert.rejects(send({ hostedProviderConsent: { ...consent, remember: true } }));
+  await assert.rejects(send({ content: "Explain the counts" }));
+  await assert.rejects(send({ runEvidence: { ...runEvidence, rowIds: ["r0"] } }));
+  assert.equal(prompts.length, 0);
+  const { assistantMessage } = await send();
+  assert.equal(assistantMessage.status, "completed", assistantMessage.error);
+  assert.match(assistantMessage.content, /MFA gap audit .*2 of 18 counts selected .*Run audit\. Saved result only/);
+  await assert.rejects(send(), /confirm/);
+  assert.equal(prompts.length, 1);
+  const prompt = prompts[0]!;
+  assert.ok(prompt.startsWith(content + '\n\n<tenant_data source="run:counts"'));
+  assert.deepEqual(JSON.parse(prompt.split("\n")[3]!), {
+    report: "MFA gap audit", captured: run.finishedAt,
+    counts: [{ label: "Accounts without usable MFA", value: 28 }, { label: "Admins without usable MFA", value: 3 }],
+  });
+  assert.doesNotMatch(prompt, /private|example\.org|Reported accounts|Guests without|12345/);
+  const visible = db.listMessages(conversation.id);
+  assert.deepEqual(visible.map(m => [m.role, m.resultQuestion]), [["user", true], ["assistant", true]]);
+  assert.equal(visible[1]!.resultRunId, run.id);
+  assert.deepEqual(db.listMessages(conversation.id, true), []);
+  assert.equal(boundedConversationMemory(visible), undefined);
+  assert.deepEqual(db.listToolCalls(conversation.id), []);
+  assert.deepEqual(calls, []);
+});
+
+test("old linked device reports stay in their source chat and manual ones get a separate chat", async t => {
+  const { service, db, chat, host, run, state, tenant, prompts } = fixture(t);
+  const calls = recordGraphRequests(host);
+  assert.equal((await service.openRunConversation(run.id)).conversation.id, chat.id);
+  const manual: RunRecord = {
+    ...run, id: "manual", chatSource: undefined,
+    briefSource: { mode: "read", homeAccountId: tenant.homeAccountId!, connectionId: tenant.connectionId },
+  };
+  state.runs.push(manual);
+  const { conversation, preview } = await service.openRunConversation(manual.id);
+  assert.notEqual(conversation.id, chat.id);
+  assert.equal(preview.summary, undefined);
+  assert.equal(preview.rows.length, 2);
+  await assert.rejects(service.previewRunEvidence(chat.id, manual.id));
+  await assert.rejects(service.previewRunEvidence(conversation.id, run.id));
+  const { assistantMessage } = await service.streamIntuneChatMessage({
+    conversationId: conversation.id, content: "Which are company-owned?",
+    runEvidence: { runId: manual.id, digest: preview.digest, rowIds: ["r0"] },
+  }, () => {});
+  assert.match(assistantMessage.content, /WIN-01/);
+  assert.doesNotMatch(assistantMessage.content, /never-sent/);
+  db.deleteConversation(chat.id);
+  await assert.rejects(service.openRunConversation(run.id), /original conversation.*Run again/);
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(calls, []);
+});
+
 test("a run preview binds one account, destination and immutable report with a bounded field list", async t => {
   const { service, tenant, state, run, result } = fixture(t);
   const preview = await service.previewRunEvidence("chat", run.id);

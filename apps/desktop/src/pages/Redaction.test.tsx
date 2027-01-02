@@ -1,16 +1,39 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { REDACTION_CATEGORIES, type RedactionCategories, type RedactionSettings } from "@openadminos/agent-sdk";
 import { expect, it, vi } from "vitest";
 import { AnswerRedaction } from "./IntuneChat";
-import { RedactionSettingsSection } from "./Settings";
+import Settings, { RedactionSettingsSection } from "./Settings";
+import { AppShell } from "../components/AppShell";
 import { deriveDataBoundary } from "../state/data-boundary";
-import { createMockAppState, makeMockBridge, renderWithAppState } from "../test/test-utils";
+import { createMockAppState, makeMockBridge, renderRoute, renderWithAppState } from "../test/test-utils";
 
 const settings: RedactionSettings = {
   enabled: true, localModels: false,
   categories: Object.fromEntries(REDACTION_CATEGORIES.map(category => [category, category !== "posture"])) as RedactionCategories,
   locks: { enabled: true, localModels: true, categories: ["users"] },
 };
+
+it("reaches Redaction through both Settings and command search", async () => {
+  const user = userEvent.setup();
+  renderRoute(<AppShell><Settings /></AppShell>, {
+    path: "/settings/:section?", route: "/settings/providers",
+    bridge: makeMockBridge({}, createMockAppState({ redaction: settings })),
+  });
+  const search = await screen.findByRole("combobox", { name: "Search settings" });
+  await user.type(search, "redaction");
+  await user.click(screen.getByRole("option", { name: /^Redaction/ }));
+  const target = screen.getByRole("region", { name: "Redaction" });
+  await waitFor(() => expect(target).toHaveFocus());
+
+  search.focus();
+  await user.keyboard("{Control>}k{/Control}");
+  const palette = await screen.findByRole("combobox", { name: "Search commands, agents, or pages" });
+  await waitFor(() => expect(palette).toHaveFocus());
+  await user.type(palette, "masking");
+  await user.click(screen.getByRole("option", { name: /^Redaction/ }));
+  await waitFor(() => expect(target).toHaveFocus());
+});
 
 it("shows a local pseudonym key and the prompt and system sent", () => {
   render(<AnswerRedaction disclosure={{

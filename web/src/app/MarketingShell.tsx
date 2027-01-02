@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { LandingNav, landingLinks } from "./home/LandingNav";
 import { Stage, type StageTone } from "./home/Stage";
 import { LogoMark, Wordmark } from "./Logo";
 import { MobileNav, type MobileNavItem } from "./MobileNav";
@@ -15,19 +16,21 @@ import {
 } from "./seo";
 import { card, eyebrow } from "./ui";
 
+const NAV_ACTIONS: readonly MobileNavItem[] = [
+  { href: GITHUB_URL, label: "GitHub", external: true },
+  { href: "/download", label: "Download", cta: true },
+];
+
 const MARKETING_NAV_ITEMS: readonly MobileNavItem[] = [
   { href: "/trust-model", label: "Trust model" },
   { href: "/registry", label: "Registry" },
   { href: "/benchmarks", label: "Benchmarks" },
-  // Blog and Roadmap leave the header below xl so the two buttons fit at lg;
-  // the footer still links both.
+  // The footer and mobile menu keep Blog and Roadmap at every width.
   { href: "/blog", label: "Blog", wideOnly: true },
   // Same tab: the roadmap is part of the site, on its own host.
   { href: ROADMAP_URL, label: "Roadmap", wideOnly: true },
   { href: DOCS_URL, label: "Documentation", external: true },
-  { href: GITHUB_URL, label: "GitHub", external: true },
-  { href: "/book", label: "Book a demo", cta: "secondary" },
-  { href: "/download", label: "Download", cta: "primary" },
+  ...NAV_ACTIONS,
 ];
 
 const FOOTER_GROUPS: readonly {
@@ -38,7 +41,6 @@ const FOOTER_GROUPS: readonly {
     title: "Product",
     links: [
       { href: "/download", label: "Download" },
-      { href: "/book", label: "Book a demo" },
       { href: "/book#build", label: "We build an agent for you" },
       { href: "/trust-model", label: "Trust model" },
       { href: "/registry", label: "Agent registry" },
@@ -51,7 +53,7 @@ const FOOTER_GROUPS: readonly {
     links: [
       { href: DOCS_URL, label: "Documentation", external: true },
       { href: "/blog", label: "Blog" },
-      { href: "/examples", label: "Examples" },
+      { href: "/compare", label: "Compare" },
       { href: "/use-cases/intune", label: "Intune use cases" },
     ],
   },
@@ -70,82 +72,68 @@ const FOOTER_GROUPS: readonly {
 
 export function MarketingShell({
   children,
-  bare = false,
-  announcement,
+  landing = false,
   homeHref = "/",
 }: {
   children: ReactNode;
   /** Logo link target. Pages served on another host pass the main site URL. */
   homeHref?: string;
-  /** Full-bleed main area for pages that lay out their own bands. */
-  bare?: boolean;
-  /** Short notice above the header, such as the latest release. */
-  announcement?: { href: string; label: string };
+  /** Homepage navigation, full-width sections and closing wordmark. */
+  landing?: boolean;
 }) {
   return (
-    <div className="relative flex min-h-screen flex-col bg-brand-bg text-brand-ink">
+    <div className="relative flex min-h-screen flex-col bg-brand-bg text-brand-ink max-[20rem]:wrap-anywhere">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-brand-ink focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-brand-on-ink"
       >
         Skip to content
       </a>
-      {announcement ? (
-        <Link
-          href={announcement.href}
-          target="_blank"
-          rel="noreferrer"
-          className="block bg-brand-ink px-6 py-2.5 text-center text-[13px] text-brand-on-ink transition-colors hover:bg-brand-ink-hover"
-        >
-          <span className="line-clamp-2 sm:line-clamp-1">
-            {announcement.label} <span aria-hidden>→</span>
-          </span>
-        </Link>
-      ) : null}
       <header className="sticky top-0 z-40 border-b border-brand-line-soft bg-brand-bg/85 backdrop-blur-md supports-[backdrop-filter]:bg-brand-bg/70">
-        <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between px-6 sm:px-10">
-          <Link
-            href={homeHref}
-            aria-label="OpenAdminOS home"
-            className="flex items-center rounded-md"
-          >
-            <Wordmark />
+        <div
+          className={`mx-auto flex w-full max-w-7xl items-center justify-between px-[24px] sm:px-10 ${landing ? "h-[76px]" : "h-16"}`}
+        >
+          <Link href={homeHref} aria-label="OpenAdminOS home" className="flex items-center rounded-md">
+            {landing ? (
+              <span className="inline-flex items-center gap-[8px] text-[21px] font-semibold tracking-[-0.045em]">
+                <LogoMark className="size-[36px]" /> OpenAdminOS
+              </span>
+            ) : (
+              <Wordmark />
+            )}
           </Link>
-          <nav
-            aria-label="Main"
-            className="hidden items-center gap-1 text-sm text-brand-muted lg:flex"
-          >
-            {MARKETING_NAV_ITEMS.filter((item) => !item.cta).map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                target={item.external ? "_blank" : undefined}
-                rel={item.external ? "noreferrer" : undefined}
-                className={`rounded-lg px-3 py-1.5 transition-colors hover:bg-brand-hover hover:text-brand-ink ${
-                  item.wideOnly ? "hidden xl:block" : ""
-                }`}
-              >
-                {item.label}
-              </Link>
-            ))}
-            <ThemeToggle className="ml-2" />
-            {MARKETING_NAV_ITEMS.filter((item) => item.cta).map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`ml-2 inline-flex h-9 items-center whitespace-nowrap rounded-[10px] px-3.5 font-medium transition-colors ${
-                  item.cta === "primary"
-                    ? "bg-brand-ink text-brand-on-ink hover:bg-brand-ink-hover"
-                    : "border border-brand-line-strong text-brand-ink hover:bg-brand-hover"
-                }`}
-              >
-                {item.label}
-              </Link>
-            ))}
-          </nav>
-          <div className="flex items-center gap-2 lg:hidden">
-            <ThemeToggle />
-            <MobileNav items={MARKETING_NAV_ITEMS} />
+          {landing ? (
+            <LandingNav />
+          ) : (
+            <nav aria-label="Main" className="hidden items-center gap-1 text-sm text-brand-muted lg:flex">
+              {MARKETING_NAV_ITEMS.filter((item) => !item.cta).map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  target={item.external ? "_blank" : undefined}
+                  rel={item.external ? "noreferrer" : undefined}
+                  className={`rounded-lg px-3 py-1.5 transition-colors hover:bg-brand-hover hover:text-brand-ink ${
+                    item.wideOnly ? "hidden xl:block" : ""
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              ))}
+              <ThemeToggle className="ml-2" />
+              {MARKETING_NAV_ITEMS.filter((item) => item.cta).map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className="ml-2 inline-flex h-9 items-center whitespace-nowrap rounded-[10px] bg-brand-ink px-3.5 font-medium text-brand-on-ink transition-colors hover:bg-brand-ink-hover"
+                >
+                  {item.label}
+                </Link>
+              ))}
+            </nav>
+          )}
+          <div className="flex items-center gap-[8px] lg:hidden">
+            <ThemeToggle className="relative z-40 max-h-[36px] max-w-[36px]" />
+            <MobileNav items={landing ? [...landingLinks, ...NAV_ACTIONS] : MARKETING_NAV_ITEMS} />
           </div>
         </div>
       </header>
@@ -154,7 +142,7 @@ export function MarketingShell({
         id="main-content"
         tabIndex={-1}
         className={
-          bare
+          landing
             ? "relative flex-1 focus:outline-none"
             : "relative mx-auto w-full max-w-7xl flex-1 px-6 pb-24 pt-14 focus:outline-none sm:px-10 sm:pt-20"
         }
@@ -162,7 +150,7 @@ export function MarketingShell({
         {children}
       </main>
 
-      <footer className="border-t border-brand-line bg-brand-surface">
+      <footer className={`border-t border-brand-line bg-brand-surface ${landing ? "band-ink" : ""}`}>
         <div className="mx-auto grid w-full max-w-7xl gap-12 px-6 py-14 sm:px-10 md:grid-cols-[1.4fr_repeat(3,1fr)]">
           <div className="max-w-xs">
             <Link
@@ -196,6 +184,15 @@ export function MarketingShell({
             </nav>
           ))}
         </div>
+        {landing ? (
+          <div aria-hidden className="mx-auto max-w-7xl px-6 sm:px-10">
+            <svg viewBox="0 0 1200 210" className="w-full fill-current font-serif text-brand-line-strong">
+              <text x="0" y="148" fontSize="185" textLength="1200" lengthAdjust="spacingAndGlyphs">
+                OpenAdminOS
+              </text>
+            </svg>
+          </div>
+        ) : null}
         <div className="border-t border-brand-line-soft">
           <div className="mx-auto flex w-full max-w-7xl flex-col gap-3 px-6 py-6 text-xs leading-5 text-brand-faint sm:px-10 md:flex-row md:items-center md:justify-between">
             <span className="inline-flex items-center gap-2">

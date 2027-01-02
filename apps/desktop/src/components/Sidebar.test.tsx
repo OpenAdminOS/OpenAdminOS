@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SIDEBAR_COLLAPSED_KEY } from "./Sidebar";
@@ -52,6 +52,7 @@ describe("Sidebar", () => {
 
     const runs = [
       createAwaitingConfirmationRun({ id: "run-standard" }),
+      createAwaitingConfirmationRun({ id: "other-active", tenantId: "tenant-2", status: "running" }),
       createAwaitingConfirmationRun({
         id: "run-team",
         office: { missionId: "mission-1", personaId: "persona-1", step: 1 },
@@ -77,6 +78,7 @@ describe("Sidebar", () => {
     });
     expect(await screen.findByText("3")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Runs/ })).toHaveTextContent("3");
+    expect(screen.queryByText(/run in progress/)).toBeNull();
   });
 
   it("persists the fully collapsed sidebar and defaults to it below 1000px", async () => {
@@ -92,6 +94,7 @@ describe("Sidebar", () => {
       "true",
     );
     expect(first.container.querySelector(".app-sidebar")).toHaveAttribute("inert");
+    expect(screen.getByRole("button", { name: "Expand sidebar" })).toHaveFocus();
     expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe("true");
     first.unmount();
 
@@ -112,6 +115,15 @@ describe("Sidebar", () => {
       bridge: makeMockBridge(),
     });
     expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
+    expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBeNull();
+    window.innerWidth = 1440;
+    fireEvent(window, new Event("resize"));
+    expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
+    window.innerWidth = 960;
+    fireEvent(window, new Event("resize"));
+    await user.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    expect(screen.getByRole("button", { name: "Collapse sidebar" })).toHaveFocus();
+    expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe("false");
   });
 
   it("keeps an older Team review ahead of later work and scopes findings to the current organization", async () => {
@@ -198,6 +210,19 @@ describe("Sidebar", () => {
     expect(within(dialog).getByText("Toggle sidebar")).toBeInTheDocument();
     expect(within(dialog).getByText("Ctrl+Shift+S")).toBeInTheDocument();
     expect(within(dialog).getByText("Open Voice")).toBeInTheDocument();
+  });
+
+  it("keeps deletion available but prevents moving an unverified conversation", async () => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({
+      listIntuneChatConversations: vi.fn(async () => [
+        { ...sidebarConversation, tenantId: undefined, title: "Organization unverified", unverifiedOwner: true },
+      ]),
+    });
+    renderRoute(<AppShell><div /></AppShell>, { path: "*", route: "/runs", bridge });
+    await user.click(await screen.findByRole("button", { name: "More actions for Organization unverified" }));
+    expect(screen.getByRole("menuitem", { name: "Move to workspace" })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeEnabled();
   });
 
   it.each([

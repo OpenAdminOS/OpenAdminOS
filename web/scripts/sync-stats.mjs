@@ -43,13 +43,13 @@ const FILES = [
   },
 ];
 
-const token = process.env.OPENAGENTS_GITHUB_TOKEN;
-const owner = process.env.OPENAGENTS_GITHUB_OWNER ?? "ugurkocde";
-const repo = process.env.OPENAGENTS_GITHUB_REPO ?? "OpenAdminOS";
-const ref =
-  process.env.VERCEL_GIT_COMMIT_SHA ??
-  process.env.OPENAGENTS_GITHUB_BRANCH ??
-  "main";
+// Use one configuration as a unit so an old deployment's overrides cannot
+// silently redirect a new configuration to a different repository.
+const prefix = process.env.OPENADMINOS_GITHUB_TOKEN ? "OPENADMINOS_GITHUB_" : "OPENAGENTS_GITHUB_";
+const token = process.env[prefix + "TOKEN"];
+const owner = process.env[prefix + "OWNER"] || "OpenAdminOS";
+const repo = process.env[prefix + "REPO"] || "OpenAdminOS";
+const ref = process.env.VERCEL_GIT_COMMIT_SHA || process.env[prefix + "BRANCH"] || "main";
 
 for (const { source, dest } of FILES) {
   mkdirSync(dirname(dest), { recursive: true });
@@ -63,12 +63,12 @@ for (const { source, dest } of FILES) {
 
   if (!token) {
     console.error(
-      `[sync-stats] no local ${source} AND no OPENAGENTS_GITHUB_TOKEN, cannot resolve.`,
+      `[sync-stats] Missing local ${source}. Set OPENADMINOS_GITHUB_TOKEN with read access to repository contents.`,
     );
     process.exit(1);
   }
 
-  const url = `https://api.github.com/repos/${owner}/${repo}/contents/${source}?ref=${ref}`;
+  const url = `https://api.github.com/repos/${owner}/${repo}/contents/${source}?ref=${encodeURIComponent(ref)}`;
   console.log(`[sync-stats] fetching ${owner}/${repo}@${ref.slice(0, 7)} ${source}`);
 
   const response = await fetch(url, {
@@ -76,7 +76,7 @@ for (const { source, dest } of FILES) {
       authorization: `Bearer ${token}`,
       accept: "application/vnd.github.raw",
       "x-github-api-version": "2022-11-28",
-      "user-agent": "openagents-stats-sync",
+      "user-agent": "openadminos-stats-sync",
     },
   });
 

@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router";
 
 import { chatToolHosts, useAppState, useDataBoundary, useShellChrome } from "../state";
+import { MICROSOFT_ADMIN_HOST } from "../copy";
 import { sophosToolHost } from "../state/data-boundary";
 import { IconChat, IconChevronRight, IconCloud, IconLock, IconSettings } from "./icons";
 import { EnterpriseStatusChip } from "./EnterpriseStatusChip";
@@ -8,14 +9,15 @@ import { DeviceControlStatus } from "./DeviceControlStatus";
 import { OrganizationSwitcher } from "./OrganizationSwitcher";
 import { Tooltip } from "./ui";
 
-export function TopBar() {
+export function TopBar({ inert = false }: { inert?: boolean }) {
   const navigate = useNavigate();
   const platform = window.openAdminOS?.platform;
   const { collapsed, toggleSidebar, setTitleTarget, setActionsTarget } = useShellChrome();
   const { boundary } = useDataBoundary();
   const { state } = useAppState();
   // The chip keeps the destination and reference count on one line at narrow widths.
-  const referenceCount = boundary.kind !== "none" && boundary.toolHosts ? chatToolHosts(state).length : 0;
+  const hosts = boundary.kind !== "none" && boundary.toolHosts ? chatToolHosts(state) : [];
+  const referenceCount = hosts.filter(host => host !== MICROSOFT_ADMIN_HOST).length;
   const sophosHost = boundary.kind !== "none" && boundary.toolHosts ? sophosToolHost(state) : undefined;
   const draggable = platform === "macos" || platform === "windows";
 
@@ -25,6 +27,7 @@ export function TopBar() {
 
   return (
     <header
+      inert={inert}
       aria-label="Current organization, provider, and data boundary"
       className={`flex shrink-0 flex-col border-b border-[var(--color-border-soft)] min-[1150px]:flex-row min-[1150px]:flex-wrap ${platform === "windows" ? "min-[1150px]:pr-[140px]" : ""}`}
     >
@@ -38,6 +41,7 @@ export function TopBar() {
               <Tooltip content="Expand sidebar" side="bottom">
                 <button
                   type="button"
+                  id="expand-sidebar"
                   aria-label="Expand sidebar"
                   onClick={toggleSidebar}
                   className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[var(--color-text-muted)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
@@ -94,6 +98,7 @@ export function TopBar() {
                 {boundary.kind === "hosted" && boundary.redactionNote ? (
                   <span className="hidden shrink-0 min-[1100px]:inline">· {boundary.redactionNote}</span>
                 ) : null}
+                {hosts.includes(MICROSOFT_ADMIN_HOST) ? <span className="shrink-0 text-[var(--color-text-muted)]">{MICROSOFT_ADMIN_HOST}</span> : null}
                 {sophosHost ? <span className="truncate text-[var(--color-text-muted)]">{sophosHost}</span> : null}
                 {/* One short line at every width: the model and the host list are in the name and tooltip. */}
                 {referenceCount > 0 ? (

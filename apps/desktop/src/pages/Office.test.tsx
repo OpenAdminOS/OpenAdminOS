@@ -28,6 +28,31 @@ const persona: OfficePersona = {
 };
 
 describe("Office", () => {
+  it("opens one briefing title, filters decisions and switches to history with the keyboard", async () => {
+    const user = userEvent.setup();
+    const state = createMockAppState({
+      office: { personas: [{ ...persona, lastError: "Assignment stopped" }], missions: [] },
+    });
+    renderRoute(<Office />, { route: "/office", path: "/office", bridge: makeMockBridge({}, state) });
+    const inbox = await screen.findByRole("button", { name: "Review inbox" });
+    await user.click(inbox);
+    const dialog = within(screen.getByRole("dialog", { name: "Team briefing" }));
+    expect(dialog.getByText("Team briefing")).toBeVisible();
+    const review = dialog.getByRole("tab", { name: "Needs review (1)", selected: true });
+    await user.selectOptions(dialog.getByRole("combobox", { name: "Show" }), "approvals");
+    expect(dialog.getByText("No decisions match this filter.")).toBeVisible();
+    review.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(dialog.getByRole("tab", { name: "Finding history", selected: true })).toHaveFocus();
+    expect(dialog.getByRole("tabpanel", { name: "Finding history" })).toBeVisible();
+    expect(dialog.queryByRole("combobox", { name: "Show" })).toBeNull();
+    await user.keyboard("{Home}");
+    expect(review).toHaveFocus();
+    expect(dialog.getByRole("combobox", { name: "Show" })).toHaveValue("approvals");
+    await user.keyboard("{Escape}");
+    expect(inbox).toHaveFocus();
+  });
+
   it("uses the Agent Team header and opens the teammate wizard from the route", async () => {
     renderRoute(<Office />, {
       route: "/office?add=teammate",
@@ -301,7 +326,7 @@ describe("Office", () => {
     expect(draft.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("shows actual approval state and links to the existing write confirmation surface", async () => {
+  it.each(["running", "awaiting-review"] as const)("counts pending approvals separately while the assignment is %s and links to the write confirmation", async (status) => {
     const run = createAwaitingConfirmationRun({
       id: "office-run",
       office: { missionId: "mission-1", personaId: persona.id, step: 0 },
@@ -318,7 +343,7 @@ describe("Office", () => {
             providerId: "ollama",
             agentSlugs: persona.agentSlugs,
             runIds: [run.id],
-            status: "running",
+            status,
             trigger: "manual",
             startedAt: persona.createdAt,
             deadlineAt: "2026-09-10T10:30:00Z",
@@ -338,6 +363,7 @@ describe("Office", () => {
         name: "Policy Watcher, Needs approval",
       }),
     ).toBeInTheDocument();
+    expect(screen.getByText(/awaiting approval/)).toHaveTextContent("0 working · 1 awaiting approval");
     await userEvent.click(screen.getByRole("button", { name: "Review inbox" }));
     expect(
       within(

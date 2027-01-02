@@ -124,7 +124,7 @@ Before approving:
 
 - Confirm the client type is public and that you accept a desktop app that signs in as the admin.
 - Decide whether the published multi-tenant app is allowed in your tenant. If not, use your own registration.
-- Choose who grants consent. The roles that can grant it are listed above, and one tenant-wide consent covers every admin in the tenant.
+- Choose who grants consent. The roles that can grant it are listed above, and one tenant-wide consent covers every admin in the tenant. If sign-in stops with a code such as AADSTS90094, see [how to fix admin consent errors](/blog/fix-admin-consent-errors-ai-app-microsoft-graph).
 - Decide which services and parts to connect. Connect only what you need and add more later.
 - Decide which accounts will sign in. Give them the narrowest roles that cover the services, because roles set the ceiling.
 

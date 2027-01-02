@@ -32,7 +32,12 @@ const conversation: IntuneChatConversation = {
 };
 
 /** The first send fails for its size on the local model; a send with an override answers on the chosen provider. */
-function fitBridge(state = createMockAppState(), failedModel = "llama3.1", reason: "context-too-small" | "no-evidence" = "context-too-small") {
+function fitBridge(
+  state = createMockAppState(),
+  failedModel = "llama3.1",
+  reason: "context-too-small" | "no-evidence" = "context-too-small",
+  failure: Partial<Pick<IntuneChatMessage, "content" | "error" | "toolTrace" | "failureParts">> = {},
+) {
   let saved: IntuneChatMessage[] = [];
   let count = 0;
   return makeMockBridge(
@@ -55,6 +60,7 @@ function fitBridge(state = createMockAppState(), failedModel = "llama3.1", reaso
               content: "The selected LLM provider failed while answering this chat message.",
               providerId: "ollama", model: failedModel,
               error: "Ollama context size too small",
+              ...failure,
               modelFit: { reason: "context-too-small", providerId: "ollama", model: failedModel, neededTokens: 40652, limitTokens: 16384, offerId: `fit_${count}`, offerExpiresAt: Date.now() + 15 * 60_000 },
             };
         if (!override && reason === "no-evidence") {
@@ -133,6 +139,79 @@ describe("IntuneChat model fit (mockup 36)", () => {
     // The generic error is replaced by the notice.
     expect(screen.queryByRole("alert")).toBeNull();
     expect(bridge.streamIntuneChatMessage).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a partial answer and cache notice visible while offering another model and after dismissal", async () => {
+    const partial = "Three devices are stale.";
+    const cache = "Open the cached results below or export them as CSV.";
+    const failure = "The selected LLM provider failed while answering this chat message. Ollama context size too small ";
+    const bridge = fitBridge(undefined, undefined, "context-too-small", { content: [partial, failure, cache].join("\n\n") });
+    const { user, notice } = await sendTooLarge(bridge);
+    expect(screen.getByText(partial)).toBeVisible();
+    expect(screen.getByText(cache)).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(within(notice).getByRole("button", { name: "Keep on llama3.1" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(failure.trim());
+    expect(screen.getByText(partial)).toBeVisible();
+    expect(screen.getByText(cache)).toBeVisible();
+    expect(bridge.streamIntuneChatMessage).toHaveBeenCalledOnce();
+  });
+
+  it("reveals the cache notice after the host's public source list when model choices shrink the transcript", async () => {
+    const cache = "Open the cached results below or export them as CSV.";
+    const sources = [{ title: "Device guidance", url: "https://learn.microsoft.com/devices" }, { title: "Compliance", url: "https://learn.microsoft.com/compliance" }];
+    const bridge = fitBridge(undefined, undefined, "context-too-small", {
+      content: [
+        "Three devices are stale.",
+        "The selected LLM provider failed while answering this chat message. Ollama context size too small",
+        "Public web sources:\n" + sources.map(source => `- [${source.title}](<${source.url}>)`).join("\n"),
+        cache,
+      ].join("\n\n"),
+      toolTrace: [{
+        id: "search", tool: "web_search", params: {}, resultSummary: "Found two results", webSources: sources,
+        durationMs: 42, createdAt: conversation.createdAt, completedAt: conversation.updatedAt,
+      }],
+    });
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    try {
+      const { notice } = await sendTooLarge(bridge);
+      const details = screen.getByText(cache);
+      expect(scroll.mock.contexts.some(element => element instanceof HTMLElement && element.contains(details))).toBe(true);
+      expect(notice.contains(document.activeElement)).toBe(false);
+      expect(screen.queryByText(/Public web sources:/)).toBeNull();
+      expect(within(screen.getByRole("list", { name: "Sources" })).getAllByRole("link")).toHaveLength(2);
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      scroll.mockRestore();
+    }
+  });
+
+  it("keeps an independent web verification warning visible before and after declining another model", async () => {
+    const error = "Public web research could not be verified. The search provider was unavailable. Check your connection and try again.";
+    const cache = "Open the cached results below or export them as CSV.";
+    const bridge = fitBridge(undefined, undefined, "context-too-small", { error, content: [error, cache].join("\r\n\r\n") });
+    const { user, notice } = await sendTooLarge(bridge);
+    expect(screen.getByRole("alert")).toHaveTextContent(error);
+    expect(screen.getByText(cache)).toBeVisible();
+    await user.click(within(notice).getByRole("button", { name: "Keep on llama3.1" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(error);
+    expect(screen.getByText(cache)).toBeVisible();
+    expect(bridge.streamIntuneChatMessage).toHaveBeenCalledOnce();
+  });
+
+  it("uses the host's failure kind and boundaries even when the error wording changes", async () => {
+    const partial = "Three devices are stale.";
+    const notice = "Open the cached results below or export them as CSV.";
+    const error = "Public sources could not be checked. Try again.";
+    const bridge = fitBridge(undefined, undefined, "context-too-small", {
+      error, content: `${partial}\n\nA differently formatted export.\n\n${notice}`,
+      failureParts: { kind: "web-verification", partialLength: partial.length, notices: [notice] },
+    });
+    await sendTooLarge(bridge);
+    expect(screen.getByText(partial)).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(error);
+    expect(screen.getByText(notice)).toBeVisible();
+    expect(screen.queryByText(/differently formatted export/)).toBeNull();
   });
 
   it("withdraws the visible choices when the host deadline passes", async () => {

@@ -2,11 +2,11 @@ import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
 import { PageBody, PageHeader } from "../components/AppShell";
-import { IconCloud, IconExternal, IconRefresh, IconSearch, IconShield, IconWarning } from "../components/icons";
+import { IconChevronDown, IconCloud, IconExternal, IconRefresh, IconSearch, IconShield, IconWarning } from "../components/icons";
 import { AgentHubList, matchesAgentQuery } from "../components/marketplace/AgentHubList";
 import { CoverArt, inkFor } from "../components/marketplace/CoverArt";
 import { ServiceMark } from "../components/ServiceMark";
-import { ListingTags, localMcpRestriction, McpServerDialog } from "../components/marketplace/McpServerDialog";
+import { CONNECT_MICROSOFT_FIRST, ListingTags, localMcpRestriction, McpServerDialog } from "../components/marketplace/McpServerDialog";
 import { useToast } from "../components/Toast";
 import { Button, IconButton } from "../components/ui";
 import type { McpServerSummary } from "../shared/openAdminOS";
@@ -30,18 +30,20 @@ export default function Marketplace() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [query, setQuery] = useState("");
   const [spot, setSpot] = useState(0);
+  const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const kindParam = searchParams.get("kind");
   const kind: Kind = kindParam === "agents" || kindParam === "mcp" ? kindParam : "discover";
   const servers = state.mcpServers ?? [];
-  const publicServers = servers.filter((server) => server.kind !== "local");
+  const remoteServers = servers.filter((server) => server.kind !== "local");
   const openServerId = searchParams.get("server");
   const openServer = servers.find((server) => server.id === openServerId);
   const filtering = kind !== "discover" || query.trim() !== "";
   const shownServers = servers.filter((server) => matchesServer(server, query));
   const showSophos = matchesListing(["sophos central", "sophos fusion", "endpoint security", "connection"], query);
   const showSplashtopApi = matchesListing(SPLASHTOP_API_LISTING.terms, query);
+  const hasToolListings = shownServers.length > 0 || showSplashtopApi || showSophos;
   const toolUse = state.chatToolUse;
   const { registrySource, registryRefreshError } = state;
 
@@ -77,7 +79,7 @@ export default function Marketplace() {
     { id: "agents", label: "Agents", count: registryAgents.length },
     { id: "mcp", label: "MCP tools", count: servers.length },
   ];
-  const featured = publicServers[Math.min(spot, Math.max(0, publicServers.length - 1))];
+  const featured = remoteServers[Math.min(spot, Math.max(0, remoteServers.length - 1))];
   const searching = query.trim() !== "";
   const agentMatches = registryAgents.filter((agent) => matchesAgentQuery(agent, query)).length;
 
@@ -113,16 +115,6 @@ export default function Marketplace() {
       />
       <PageBody>
         <div className="calm-page-column-wide pb-14">
-          {!filtering && featured ? (
-            <Spotlight
-              servers={publicServers}
-              featured={featured}
-              onSelect={setSpot}
-              onOpen={(id) => openListing(id)}
-              onInstall={(id) => openListing(id, true)}
-            />
-          ) : null}
-
           <div role="group" aria-label="Listing kind" className="mb-7 flex flex-wrap items-baseline gap-x-7 gap-y-2 border-b border-[var(--color-border-soft)]">
             {kinds.map((entry) => (
               <button
@@ -141,6 +133,34 @@ export default function Marketplace() {
               </button>
             ))}
           </div>
+
+          {!filtering && featured ? (
+            <section aria-label="Spotlight" className="mb-6">
+              <button
+                type="button"
+                aria-expanded={spotlightOpen}
+                aria-controls="marketplace-spotlight"
+                onClick={() => setSpotlightOpen((open) => !open)}
+                className="flex w-full items-center gap-3 rounded-xl bg-[var(--color-surface)] p-2 pr-4 text-left text-sm ring-1 ring-[var(--color-border-soft)] hover:bg-[var(--color-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)]"
+              >
+                <CoverArt id={featured.id} variant="icon" className="h-8 w-12 shrink-0 rounded-lg" />
+                <span className="font-medium text-[var(--color-text)]">Spotlight</span>
+                <span className="flex-1 truncate text-[var(--color-text-soft)]">{featured.name}</span>
+                <IconChevronDown size={16} className={spotlightOpen ? "rotate-180" : ""} />
+              </button>
+              <div id="marketplace-spotlight" hidden={!spotlightOpen}>
+                {spotlightOpen ? (
+                  <Spotlight
+                    servers={remoteServers}
+                    featured={featured}
+                    onSelect={setSpot}
+                    onOpen={(id) => openListing(id)}
+                    onInstall={(id) => openListing(id, true)}
+                  />
+                ) : null}
+              </div>
+            </section>
+          ) : null}
 
           {query.trim() ? (
             <h2 className="mb-4 font-serif text-2xl font-normal text-[var(--color-text)]">Results for "{query.trim()}"</h2>
@@ -177,8 +197,8 @@ export default function Marketplace() {
           {kind !== "agents" ? (
             <Shelf
               title="MCP tools"
-              note="Public references and managed portal tools for Chat."
-              hidden={searching && shownServers.length === 0 && !showSplashtopApi && !showSophos}
+              note="Tenant reads, public references and managed portal tools for Chat."
+              hidden={searching && !hasToolListings}
             >
               {toolUse?.available === false && toolUse.notice ? (
                 <div role="note" className="mb-4 flex gap-2.5 rounded-xl bg-[var(--color-warning-soft)] px-4 py-3 text-sm text-[var(--color-warning)] ring-1 ring-[var(--color-warning)]/25">
@@ -205,7 +225,7 @@ export default function Marketplace() {
             </Shelf>
           ) : null}
 
-          {searching && (kind === "agents" ? 0 : shownServers.length) + (kind === "mcp" ? 0 : agentMatches) === 0 ? (
+          {searching && (kind === "agents" || !hasToolListings) && (kind === "mcp" || agentMatches === 0) ? (
             <div role="status" className="rounded-2xl border border-dashed border-[var(--color-border)] px-5 py-10 text-center text-sm text-[var(--color-text-muted)]">
               No listings match. Try a publisher name, a Graph scope such as User.Read.All or a host such as learn.microsoft.com.
             </div>
@@ -214,7 +234,7 @@ export default function Marketplace() {
       </PageBody>
       {openServer ? (
         <McpServerDialog
-          key={openServer.id}
+          key={openServer.auth === "microsoft-sign-in" ? openServer.id + state.activeTenantId : openServer.id}
           server={openServer}
           toolUse={toolUse}
           startWithInstall={searchParams.get("install") === "1"}
@@ -315,6 +335,9 @@ function Shelf({ title, note, hidden = false, children }: { title: string; note:
 
 function serverState(server: McpServerSummary): { label: string; tone: string } | undefined {
   if (!server.installed) return undefined;
+  if (server.auth === "microsoft-sign-in" && server.organization && !server.organization.connected) {
+    return { label: `Not connected for ${server.organization.name}`, tone: "text-[var(--color-warning)]" };
+  }
   if (server.missingTools?.length) return { label: "Installed · tools missing", tone: "text-[var(--color-warning)]" };
   return server.enabled
     ? { label: "Installed", tone: "text-[var(--color-success)]" }
@@ -322,12 +345,13 @@ function serverState(server: McpServerSummary): { label: string; tone: string } 
 }
 
 function Ledger({ server, onDark = false }: { server: McpServerSummary; onDark?: boolean }) {
+  const signedIn = server.auth === "microsoft-sign-in";
   const muted = onDark ? "" : "text-[var(--color-text-muted)]";
   const outbound = onDark ? "" : "text-[var(--color-warning)]";
   return (
     <div className={`grid gap-1.5 text-sm ${muted}`}>
-      <div className="flex items-center gap-2"><IconShield size={13} className="shrink-0" /><span>No tenant access · read only</span></div>
-      <div className={`flex items-center gap-2 ${outbound}`}><IconCloud size={13} className="shrink-0" /><span>Sends tool queries to {server.host}</span></div>
+      <div className="flex items-center gap-2"><IconShield size={13} className="shrink-0" /><span>{signedIn ? server.organization ? `Read only · ${server.organization.name}` : CONNECT_MICROSOFT_FIRST : "No tenant access · read only"}</span></div>
+      <div className={`flex items-center gap-2 ${outbound}`}><IconCloud size={13} className="shrink-0" /><span className={signedIn ? "[overflow-wrap:anywhere]" : undefined}>{signedIn ? "Graph queries go to" : "Sends tool queries to"} {server.host}</span></div>
       <div className="flex items-center gap-2"><IconExternal size={13} className="shrink-0" /><span>{server.builtIn ? "Built in: this device calls the public API" : `Tool calls run at ${server.publisher}`}</span></div>
     </div>
   );
@@ -372,8 +396,8 @@ function McpCard({ server, toolUseNotice, onOpen, onInstall }: {
           ) : null}
           {local ? null : (
             <span className="mt-auto flex items-center justify-between gap-2 pt-1 text-sm">
-              <span className="text-[var(--color-text-soft)]">No sign-in needed</span>
-              {status ? <span className={`whitespace-nowrap text-xs ${status.tone}`}>{status.label}</span> : null}
+              <span className="text-[var(--color-text-soft)]">{server.auth === "microsoft-sign-in" ? "Microsoft sign-in" : "No sign-in needed"}</span>
+              {status ? <span className={`${server.auth === "microsoft-sign-in" ? "text-right" : "whitespace-nowrap"} text-xs ${status.tone}`}>{status.label}</span> : null}
             </span>
           )}
         </span>
@@ -404,7 +428,7 @@ function Spotlight({
 }) {
   const ink = inkFor(featured.id);
   return (
-    <section aria-label="Spotlight" className="mb-9 grid gap-3.5 lg:grid-cols-[minmax(0,1fr)_236px]">
+    <div className="mt-3.5 grid gap-3.5 lg:grid-cols-[minmax(0,1fr)_236px]">
       <article className="relative isolate min-h-[320px] overflow-hidden rounded-[18px]" style={{ background: ink.ground, color: ink.highlight }}>
         <CoverArt id={featured.id} className="absolute inset-0 -z-20 h-full w-full" />
         <div
@@ -420,6 +444,7 @@ function Spotlight({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={!featured.installed && featured.auth === "microsoft-sign-in" && !featured.organization}
               onClick={() => (featured.installed ? onOpen(featured.id) : onInstall(featured.id))}
               className="inline-flex items-center rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#121418] hover:bg-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
@@ -432,7 +457,7 @@ function Spotlight({
             >
               Details
             </button>
-            <small className="basis-full text-xs opacity-60">No sign-in needed · {featured.publisher}</small>
+            <small className="basis-full text-xs opacity-60">{featured.auth === "microsoft-sign-in" ? "Microsoft sign-in" : "No sign-in needed"} · {featured.publisher}</small>
           </div>
         </div>
       </article>
@@ -461,6 +486,6 @@ function Spotlight({
         ))}
         <p className="px-2 pt-1 text-xs text-[var(--color-text-muted)]">Spotlight is picked by maintainers. Listings cannot pay for placement.</p>
       </div>
-    </section>
+    </div>
   );
 }

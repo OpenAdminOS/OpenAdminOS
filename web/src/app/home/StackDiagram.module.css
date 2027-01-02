@@ -1,0 +1,100 @@
+.diagram {
+  position: relative;
+  aspect-ratio: 600 / 540;
+  container-type: inline-size;
+  isolation: isolate;
+}
+
+.machine {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.machine img {
+  position: absolute;
+  width: 77%;
+  left: 11.5%;
+  top: 24.333%;
+  transform: translateY(var(--offset, 0%));
+}
+
+.lid {
+  --offset: -35%;
+}
+.bottom {
+  --offset: 35%;
+}
+
+.shadow {
+  position: absolute;
+  width: 66%;
+  left: 18%;
+  bottom: 8%;
+  height: 13%;
+  border-radius: 50%;
+  background: light-dark(#223b3152, #000b);
+  filter: blur(4cqw);
+}
+
+.labels {
+  pointer-events: none;
+}
+
+.labels svg {
+  position: absolute;
+  width: 100%;
+  color: light-dark(#6f756f, #a5b4b1);
+  filter: drop-shadow(0 1px 0 #ffffff60);
+}
+
+.labels span {
+  position: absolute;
+  font: 500 clamp(11px, 2.25cqw, 14px)/1.2 var(--font-mono);
+  letter-spacing: -0.025em;
+  color: var(--color-brand-ink);
+}
+
+.agents {
+  bottom: 87.6%;
+  left: 76.6%;
+}
+.model {
+  top: 76.5%;
+  left: 1.5%;
+}
+.device {
+  top: 89%;
+  left: 78.83%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .machine img {
+    animation: separate 900ms var(--ease-calm);
+  }
+  .labels {
+    animation: appear 950ms ease;
+  }
+  @keyframes separate {
+    from {
+      transform: translateY(calc(var(--offset, 0%) * 0.25));
+    }
+  }
+  @keyframes appear {
+    0%,
+    45% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 1;
+    }
+  }
+}
+
+@container (max-width: 430px) {
+  .device {
+    left: auto;
+    right: 2%;
+  }
+}

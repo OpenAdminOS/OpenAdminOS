@@ -2,6 +2,7 @@ import type { RunLlmApi } from "@openadminos/agent-sdk";
 import { fenceTenantData, hasRedactionToken } from "@openadminos/runtime";
 
 import { cleanMcpDescription, cleanMcpSchema } from "../mcp/host.js";
+import { promptPrefix } from "./prompt-prefix.js";
 import type { McpChatTool } from "./tools.js";
 
 /**
@@ -64,8 +65,10 @@ export interface McpQueryWriterInput {
 export class McpQueryWriterError extends Error {}
 
 export function buildMcpQueryWriterPrompt(input: Omit<McpQueryWriterInput, "llm" | "model" | "signal">): string {
+  const params = cleanMcpSchema(input.tool.inputSchema);
+  if (!params) throw new McpQueryWriterError("the tool's parameter schema exceeds the allowed size");
   const question = input.question.trim();
-  const cut = question.length > QUESTION_CHARS ? `${question.slice(0, QUESTION_CHARS)} [...]` : question;
+  const cut = question.length > QUESTION_CHARS ? `${promptPrefix(question, QUESTION_CHARS)} [...]` : question;
   const results = input.earlierResults.slice(0, EARLIER_RESULT_LIMIT).map((item) => ({ server: item.serverName, title: item.title, ...(item.url ? { url: item.url } : {}), ...(item.id ? { id: item.id } : {}) }));
   const itemParams = input.tool.itemIds?.params ?? [];
   const itemFilter = input.tool.itemIds?.filter;
@@ -75,7 +78,7 @@ export function buildMcpQueryWriterPrompt(input: Omit<McpQueryWriterInput, "llm"
   ].join("");
   return [
     `The admin's question:\n${fenceTenantData(cut, "chat:admin-question")}`,
-    `Tool: ${input.tool.tool} on ${input.tool.host}. Description and params schema from the server:\n${fenceTenantData({ description: cleanMcpDescription(input.tool.description), params: cleanMcpSchema(input.tool.inputSchema) ?? { type: "object" } }, `third-party:${input.tool.host}:tool`)}${items}`,
+    `Tool: ${input.tool.tool} on ${input.tool.host}. Description and params schema from the server:\n${fenceTenantData({ description: cleanMcpDescription(input.tool.description), params }, `third-party:${input.tool.host}:tool`)}${items}`,
     input.tool.queryHint ? `How to fill these params (from OpenAdminOS): ${input.tool.queryHint}` : "",
     results.length > 0 ? `Earlier results in this answer:\n${fenceTenantData(results, "third-party:mcp-results")}` : "",
     input.sentQueries.length > 0 ? `Queries already sent in this answer, so ask something else:\n${fenceTenantData(input.sentQueries, "chat:sent-queries")}` : "",

@@ -199,7 +199,7 @@ it("lists recent conversations and Workspaces with their Chat routes", async () 
   ).toBeInTheDocument();
 });
 
-it("uses server conversation search for message-content matches", async () => {
+it("shows a dated local match and navigates to its exact turn", async () => {
   const user = userEvent.setup();
   const searchIntuneChatConversations = vi.fn(async () => [
     {
@@ -209,10 +209,19 @@ it("uses server conversation search for message-content matches", async () => {
       updatedAt: "2026-10-10T09:00:00.000Z",
       tenantId: "tenant-1",
       scopeKind: "single-tenant" as const,
+      searchMatch: { messageId: "turn?+1", role: "assistant" as const, createdAt: "2026-10-10T09:00:00.000Z",
+        excerpt: "Autopilot failure in the pilot group" },
+    },
+    {
+      id: "another-organization",
+      title: "Hidden result",
+      tenantId: "tenant-2",
+      createdAt: "2026-10-10T08:00:00.000Z",
+      updatedAt: "2026-10-10T09:00:00.000Z",
     },
   ]);
-  renderRoute(<CommandPalette open onClose={vi.fn()} />, {
-    path: "/",
+  renderRoute(<><CommandPalette open onClose={vi.fn()} /><LocationProbe /></>, {
+    path: "*",
     route: "/",
     bridge: makeMockBridge({
       listIntuneChatConversations: vi.fn(async () => []),
@@ -228,9 +237,12 @@ it("uses server conversation search for message-content matches", async () => {
   await waitFor(() =>
     expect(searchIntuneChatConversations).toHaveBeenLastCalledWith("autopilot failure"),
   );
-  expect(
-    await screen.findByRole("option", { name: /Enrollment investigation/ }),
-  ).toBeInTheDocument();
+  const hit = await screen.findByRole("option", { name: /Enrollment investigation/ });
+  expect(hit).toHaveTextContent(new Date("2026-10-10T09:00:00.000Z").toLocaleDateString());
+  expect(hit).toHaveTextContent("Answer · Autopilot failure in the pilot group");
+  expect(screen.queryByText("Hidden result")).toBeNull();
+  await user.click(hit);
+  expect(screen.getByTestId("palette-location")).toHaveTextContent("/chat/conversation-search-result?message=turn%3F%2B1");
 });
 
 it("loads workspaces once per open and hides stale conversations while search is pending", async () => {

@@ -205,6 +205,7 @@ function agentPage(agent) {
   const descriptor = manifest?.descriptor ?? {};
   const details = collectManifestDetails(manifest);
   const changed = lastChanged(`agents/${agent.slug}`);
+  const guide = join(docsRoot, "agents", "guides", `${agent.slug}.md`);
   const sourceUrl = `https://github.com/OpenAdminOS/OpenAdminOS/tree/main/agents/${agent.slug}`;
   const manifestUrl = `https://github.com/OpenAdminOS/OpenAdminOS/blob/main/agents/${agent.slug}/manifest.yaml`;
 
@@ -214,18 +215,18 @@ function agentPage(agent) {
     "",
     sentence(agent.description),
     "",
+    ...(existsSync(guide) ? [readFileSync(guide, "utf8").trim(), ""] : []),
     "## Classification",
     "",
     "| Field | Value |",
     "| --- | --- |",
     `| Agent ID | \`${mdEscape(agent.id)}\` |`,
-    `| Version | \`${mdEscape(agent.version)}\` |`,
+    `| Agent version | \`${mdEscape(agent.version)}\` |`,
     `| Mode | \`${mdEscape(agent.mode)}\` |`,
     `| Tier | \`${mdEscape(agent.tier)}\` |`,
     `| Category | \`${mdEscape(agent.category)}\` |`,
     `| Required Entra tier | \`${mdEscape(agent.requiresEntraTier)}\` |`,
     `| Preferred model | \`${mdEscape(descriptor.preferredModel ?? "not pinned")}\` |`,
-    `| Minimum app version | \`${mdEscape(agent.minAppVersion)}\` |`,
     `| Author | ${mdEscape(agent.author?.name ?? "unknown")}${agent.author?.verified ? " · verified" : ""} |`,
     `| Last changed | ${changed.date} · \`${changed.hash}\` |`,
     "",
@@ -621,8 +622,11 @@ function providerMatrixPage() {
     "",
     "| Provider | Local or hosted | Current status | Data-flow message |",
     "| --- | --- | --- | --- |",
-    "| Ollama | Local | Available | Tenant prompts and responses stay on this device. |",
+    "| Ollama | Local | Installed on-device models | Tenant prompts and responses stay on this device. Check the selected model before sending. |",
+    "| Ollama Cloud | Hosted | Cloud models and aliases on a signed-in Ollama | The local Ollama server forwards prompts and context to Ollama Cloud. Hosted Chat consent applies. |",
+    "| [Your machines](../../features/machines.md) | Local, paired | A worker model or a Preview pool | A selected worker receives prompts and context over an encrypted link. Pool workers receive intermediate values. The status strip names the machines. |",
     "| Apple Foundation | Local | Available on compatible Macs | Tenant prompts and responses stay on this device through Apple's on-device Foundation Models framework. |",
+    "| Windows AI | Local | Available on compatible Copilot+ PCs with the signed helper | The Windows language model processes text on this device. Windows Update may download the model after approval. |",
     "| LM Studio | Local | Available | Tenant prompts and responses stay on this device through the local LM Studio server. |",
     "| Lemonade | Local | Available with Lemonade Server installed and a chat model downloaded | Tenant prompts and responses stay on this device through the local Lemonade server. Models Lemonade routes to a cloud API are not offered. |",
     "| OpenAI Codex | Hosted | Available through the local Codex CLI | Tenant prompts are sent to OpenAI through the user's Codex account. OpenAdminOS does not store an OpenAI API key. |",
@@ -667,12 +671,17 @@ function summaryPage(agents) {
 ## Features
 
 - [Tenant Chat](features/intune-chat.md)
+- [Run an agent and review results](features/runs.md)
+- [Agent schedules](features/schedules.md)
+- [Local models](features/local-models.md)
+- [Paired machines](features/machines.md)
 - [Cache and Nova](features/cache-and-nova.md)
 - [Multi-tenant Chat](features/multi-tenant-intune-chat.md)
 - [Workspaces](features/workspaces.md)
 - [Changes and drift](features/changes.md)
 - [Agent Team](features/office.md)
 - [Marketplace](features/marketplace.md)
+- [Local MCP gateway](features/gateway.md)
 
 ## Trust model
 
@@ -680,7 +689,9 @@ function summaryPage(agents) {
 - [Network calls](trust/network-calls.md)
 - [Authentication and permissions](trust/authentication.md)
 - [Hosted providers](trust/hosted-providers.md)
+- [Model request redaction](trust/redaction.md)
 - [Write confirmation](trust/write-confirmation.md)
+- [Audit log export](trust/audit.md)
 - [Registry trust](trust/registry-trust.md)
 - [Sandboxed code](trust/sandboxed-code.md)
 - [EU AI Act](trust/eu-ai-act.md)
@@ -688,6 +699,7 @@ function summaryPage(agents) {
 ## Troubleshooting
 
 - [Consent and sign-in errors](troubleshooting/consent-errors.md)
+- [Models and documentation search](troubleshooting/models-and-search.md)
 
 ## Connectors
 

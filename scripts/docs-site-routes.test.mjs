@@ -40,8 +40,10 @@ test("pages keep their published GitBook URLs", () => {
     "basics/installation",
   );
   assert.equal(routeFor("trust/local-first.md"), "trust-model/local-first");
+  assert.equal(routeFor("features/local-models.md"), "features/local-models");
   assert.equal(routeFor("connectors/README.md"), "connectors/connectors");
   assert.equal(routeFor("agents/README.md"), "agents/agents");
+  assert.equal(routeFor("generated/agents/mfa-gap-audit.md"), "agents/mfa-gap-audit");
   assert.equal(routeFor("generated/agent-catalog.md"), "agents/agent-catalog");
   assert.equal(
     routeFor("generated/agents/offboarding-agent.md"),
@@ -51,6 +53,27 @@ test("pages keep their published GitBook URLs", () => {
     routeFor("generated/reference/llm-provider-matrix.md"),
     "developers/llm-provider-matrix",
   );
+});
+
+test("the public MFA audit page includes the account name guide before the reference", () => {
+  const docs = join(here, "..", "docs", "gitbook");
+  const guide = readFileSync(join(docs, "agents", "guides", "mfa-gap-audit.md"), "utf8").trim();
+  const page = readFileSync(join(docs, "generated", "agents", "mfa-gap-audit.md"), "utf8");
+  assert.match(guide, /Show account names/);
+  assert.match(guide, /Hide account names/);
+  assert.ok(page.includes(`${guide}\n\n## Classification`));
+});
+
+test("public guides omit app release numbers and channel-specific feature notices", () => {
+  for (const { source } of site.pages) {
+    const path = join(here, "..", "docs", "gitbook", source);
+    const markdown = stripHtmlComments(readFileSync(path, "utf8"));
+    assert.doesNotMatch(markdown, /\bOpenAdminOS[\s-]+(?:version\s+)?v?\d+\.\d+|\d+\.\d+\.\d+-nightly/i, source);
+    assert.doesNotMatch(markdown, /^\|\s*Minimum app version\s*\|/im, source);
+    if (source !== "getting-started/installation.md") {
+      assert.doesNotMatch(markdown, /\bnightly\s+(?:builds?|releases?)\b|#nightly-builds/i, source);
+    }
+  }
 });
 
 test("old file-path and folder URLs redirect to the published URL", () => {

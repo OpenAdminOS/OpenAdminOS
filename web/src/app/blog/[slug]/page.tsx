@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import type { ReactNode } from "react";
 
+import { DataTable } from "../../DataTable";
 import { MarketingShell } from "../../MarketingShell";
 import {
   JsonLd,
@@ -15,9 +15,11 @@ import {
   webPageSchema,
   websiteSchema,
 } from "../../seo";
+import { renderInline } from "../inline";
 import {
   BLOG_POSTS,
   type MarkdownBlock,
+  blogFaqSchema,
   blogPostPath,
   blogPostingSchema,
   getBlogPost,
@@ -81,6 +83,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
   const post = getBlogPost(slug);
   if (!post) notFound();
 
+  const faq = blogFaqSchema(post);
   const structuredData = {
     "@context": "https://schema.org",
     "@graph": [
@@ -99,6 +102,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
         { name: post.title, path: blogPostPath(post) },
       ]),
       blogPostingSchema(post),
+      ...(faq ? [faq] : []),
     ],
   };
 
@@ -106,7 +110,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
     <MarketingShell>
       <JsonLd data={structuredData} />
 
-      <article className="mx-auto max-w-6xl">
+      <article className="mx-auto max-w-6xl [overflow-wrap:anywhere]">
         <Link
           href="/blog"
           className="text-sm text-brand-muted underline-offset-4 transition hover:text-brand-ink/75 hover:underline"
@@ -144,28 +148,30 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
 
         <div className="mt-8 grid gap-10 lg:grid-cols-[minmax(0,1fr)_18rem]">
           <div className="min-w-0">
-            <section
-              aria-labelledby="takeaways-heading"
-              className="rounded-[14px] border border-brand-line-strong bg-brand-surface p-5"
-            >
-              <h2
-                id="takeaways-heading"
-                className="text-sm font-medium text-brand-faint"
+            {post.takeaways.length > 0 && (
+              <section
+                aria-labelledby="takeaways-heading"
+                className="rounded-[14px] border border-brand-line-strong bg-brand-surface p-5"
               >
-                Short version
-              </h2>
-              <ul className="mt-4 space-y-3 text-sm leading-6 text-brand-muted">
-                {post.takeaways.map((takeaway) => (
-                  <li key={takeaway} className="flex gap-3">
-                    <span
-                      aria-hidden="true"
-                      className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-brand-faint"
-                    />
-                    <span>{renderInline(takeaway)}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
+                <h2
+                  id="takeaways-heading"
+                  className="text-sm font-medium text-brand-faint"
+                >
+                  Short version
+                </h2>
+                <ul className="mt-4 space-y-3 text-sm leading-6 text-brand-muted">
+                  {post.takeaways.map((takeaway) => (
+                    <li key={takeaway} className="flex gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-brand-faint"
+                      />
+                      <span>{renderInline(takeaway)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
 
             <div className="mt-10 space-y-8 text-brand-muted">
               {post.blocks.map((block, index) => renderBlock(block, index))}
@@ -183,22 +189,24 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
               </p>
             </section>
 
-            <footer className="mt-12 border-t border-brand-line pt-8">
-              <h2 className="text-sm font-medium text-brand-faint">
-                Related
-              </h2>
-              <div className="mt-4 flex flex-wrap gap-3">
-                {post.relatedLinks.map((link) => (
-                  <Link
-                    key={link.href}
-                    href={link.href}
-                    className="rounded-[10px] border border-brand-line bg-brand-surface px-3 py-2 text-sm text-brand-muted transition hover:border-brand-line-strong hover:text-brand-ink"
-                  >
-                    {link.label}
-                  </Link>
-                ))}
-              </div>
-            </footer>
+            {post.relatedLinks.length > 0 && (
+              <footer className="mt-12 border-t border-brand-line pt-8">
+                <h2 className="text-sm font-medium text-brand-faint">
+                  Related
+                </h2>
+                <div className="mt-4 flex flex-wrap gap-3">
+                  {post.relatedLinks.map((link) => (
+                    <Link
+                      key={link.href}
+                      href={link.href}
+                      className="rounded-[10px] border border-brand-line bg-brand-surface px-3 py-2 text-sm text-brand-muted transition hover:border-brand-line-strong hover:text-brand-ink"
+                    >
+                      {link.label}
+                    </Link>
+                  ))}
+                </div>
+              </footer>
+            )}
           </div>
 
           <aside className="self-start lg:sticky lg:top-6">
@@ -296,7 +304,7 @@ function renderBlock(block: MarkdownBlock, index: number) {
                 aria-hidden="true"
                 className="mt-3 h-1.5 w-1.5 shrink-0 rounded-full bg-brand-faint"
               />
-              <span>{renderInline(item)}</span>
+              <span>{renderInline(item, block.sourceList)}</span>
             </li>
           ))}
         </ul>
@@ -309,7 +317,7 @@ function renderBlock(block: MarkdownBlock, index: number) {
         >
           {block.items.map((item) => (
             <li key={item} className="pl-2">
-              {renderInline(item)}
+              {renderInline(item, block.sourceList)}
             </li>
           ))}
         </ol>
@@ -325,55 +333,9 @@ function renderBlock(block: MarkdownBlock, index: number) {
       );
     case "table":
       return (
-        <div key={index} className="overflow-x-auto rounded-[14px] border border-brand-line bg-brand-surface">
-          <table className="min-w-full border-collapse text-left text-sm">
-            <thead className="bg-brand-raised text-brand-ink">
-              <tr>
-                {block.headers.map((header) => (
-                  <th
-                    key={header}
-                    scope="col"
-                    className="border-b border-brand-line px-4 py-3 font-semibold"
-                  >
-                    {renderInline(header)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-brand-ink/10">
-              {block.rows.map((row, rowIndex) => (
-                <tr key={`${row.join("-")}-${rowIndex}`} className="align-top">
-                  {row.map((cell, cellIndex) => (
-                    <td key={`${cell}-${cellIndex}`} className="px-4 py-3 leading-6 text-brand-muted">
-                      {renderInline(cell)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable key={index} headers={block.headers} rows={block.rows} render={renderInline} />
       );
   }
-}
-
-function renderInline(text: string): ReactNode {
-  const parts = text.split(/(`[^`]+`)/g);
-
-  return parts.map((part, index) => {
-    if (part.startsWith("`") && part.endsWith("`")) {
-      return (
-        <code
-          key={`${part}-${index}`}
-          className="rounded border border-brand-line-strong bg-brand-raised px-1 py-0.5 font-mono text-[0.9em] text-brand-ink/76"
-        >
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-
-    return part;
-  });
 }
 
 function formatDate(value: string) {

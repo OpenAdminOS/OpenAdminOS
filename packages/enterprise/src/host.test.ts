@@ -629,6 +629,8 @@ describe("createEnterpriseHost", () => {
     const local: Array<[string, boolean]> = [];
     let failLocal = false;
     let hasLocal = true;
+    let calendar = false;
+    let editDuringCheck = false;
     let goneDuringMove = false;
     const moves: string[] = [];
     const ipc = new FakeIpc();
@@ -639,8 +641,11 @@ describe("createEnterpriseHost", () => {
       log: () => undefined,
       capabilities: {
         localSchedules: {
-          intervalOf: async () => hasLocal ? 3600 : undefined,
-          organizationOf: async () => "org-contoso",
+          intervalOf: async () => calendar ? "calendar" : hasLocal ? 3600 : undefined,
+          organizationOf: async () => {
+            if (editDuringCheck) calendar = true;
+            return "org-contoso";
+          },
           setEnabled: async (agentId, enabled) => {
             if (failLocal) throw new Error("state.json is read-only");
             local.push([agentId, enabled]);
@@ -669,6 +674,10 @@ describe("createEnterpriseHost", () => {
       return reply;
     };
 
+    calendar = true;
+    const unsupported = await choose("mini-pc");
+    assert.match(unsupported.notice.message, /only accepts intervals/);
+    calendar = false;
     // A forged or stale interval cannot move the schedule, even if it is in range.
     const stale = await ipc.invoke("openadminos-enterprise-ui:sandboxes.schedule", {
       kind: "schedule", agentId: "find-inactive-devices", targetId: "mini-pc", intervalSeconds: 900,
@@ -677,6 +686,14 @@ describe("createEnterpriseHost", () => {
     assert.equal(moves.length, 0);
     assert.equal(local.length, 0);
     assert.equal(controller.snapshot().scheduleTargets?.current, undefined);
+
+    editDuringCheck = true;
+    assert.match((await choose("mini-pc")).notice.message, /saved schedule changed/);
+    assert.deepEqual(moves, ["begin find-inactive-devices", "end find-inactive-devices"]);
+    assert.equal(local.length, 0);
+    assert.equal(controller.snapshot().scheduleTargets?.current, undefined);
+    editDuringCheck = false;
+    calendar = false;
 
     // Moved and reported: the schedule here is turned off, in place.
     const moved = await choose("mini-pc");

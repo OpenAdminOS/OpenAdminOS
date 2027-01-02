@@ -371,7 +371,7 @@ export function ConversationWorkspaceProvider({ children }: { children: ReactNod
 
   const moveToWorkspace = useCallback(
     async (conversation: IntuneChatConversation) => {
-      if (conversation.scopeKind === "multi-tenant") return;
+      if (conversation.unverifiedOwner || conversation.scopeKind === "multi-tenant") return;
       const workspace = await window.openAdminOS?.createWorkspace({
         title: conversation.title,
         ...(conversation.tenantId ? { tenantId: conversation.tenantId } : {}),

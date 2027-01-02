@@ -5,7 +5,7 @@ seo_title: "Clean up stale guest accounts in Entra ID"
 slug: "clean-up-stale-guest-accounts-entra-id-ai-agent"
 description: "How to decide which Entra guest accounts are stale, why you disable before you delete, and how a write agent builds a capped disable plan behind a typed confirmation."
 published_at: "2026-12-26"
-updated_at: "2026-12-26"
+updated_at: "2026-12-28"
 primary_keyword: "clean up stale guest accounts in Entra ID"
 secondary_keywords:
   - "stale guest accounts Entra"
@@ -120,7 +120,7 @@ Guest names and user principal names are personal data about people outside your
 
 Microsoft offers a built-in route for the same problem. Access reviews can review inactive guests, and Microsoft's documented pattern disables them and deletes them later. Microsoft states that this feature requires Microsoft Entra ID Governance or Microsoft Entra Suite licenses. It also says the inactivity time you configure does not affect recently created users, so guests who were invited less than the configured number of days ago are not in scope. If you want a recurring, policy-driven review, that is the place to look. The OpenAdminOS agent fits when you want a one-off, human-reviewed pass with a per-guest rationale and a hard cap.
 
-For the device equivalent of this guide, see `/blog/find-inactive-stale-orphaned-devices-intune`. For what an agent is in this context, see `/blog/what-is-an-ai-agent-for-microsoft-365-admins`. For the Graph model behind the scopes, see `/blog/microsoft-graph-and-ai-agents`. For the data boundary, see `/trust-model` and `/blog/why-run-microsoft-365-ai-agents-on-your-own-device`. The agent reference is at `https://docs.openadminos.com/agents/stale-guest-cleanup`, more agents are on `/examples`, and the installers are at `/download`.
+For the device equivalent of this guide, see `/blog/find-inactive-stale-orphaned-devices-intune`. For what an agent is in this context, see `/blog/what-is-an-ai-agent-for-microsoft-365-admins`. For the Graph model behind the scopes, see `/blog/microsoft-graph-and-ai-agents`. For the data boundary, see `/trust-model` and `/blog/why-run-microsoft-365-ai-agents-on-your-own-device`. The agent reference is at `https://docs.openadminos.com/agents/stale-guest-cleanup`, more agents are on `/registry`, and the installers are at `/download`.
 
 ## Microsoft sources
 

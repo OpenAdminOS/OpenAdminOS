@@ -8,13 +8,69 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Keep Nova shortcut and call assist availability current when desktop updates arrive out of order.
 - Stop Nova call assist on an automatic provider switch or when a refresh finds the local model missing or changed.
 
+- Keep existing Marketplace host names wrapped at word boundaries when showing signed-in Microsoft tools.
+
+- Protect tenant values in Microsoft MCP Graph responses with request diagnostics, including records beyond the Chat output limit.
+
+- Add Microsoft MCP Server for IT Admins to Marketplace for read-only Entra and Intune queries in Chat, connected separately for each organization.
+
+- Wait for the license request to start before expiring the deadline in the license check test.
+
+- Verify approval and withdrawal of individual Chat instructions in the Electron smoke test.
+
+- Review uncertain report sends before resending, reject incomplete model replies, save reviewed Intune checks from Chat, jump to matching messages, shorten MCP tool listings, inspect and withdraw individual instructions, and rehearse duplicate peer delivery locally in development.
+
+- Document [Hermes Agent patterns for OpenAdminOS](docs/research/hermes-agent.md) and reproduce interrupted report delivery and incomplete local model replies with synthetic data.
+
+- Prevent repeat reports after an interrupted send. Show failed connections and keep their retries even if a log write fails. Support Azure deployment aliases and short answers, keep Escape available when dictation stops automatically, and handle Finder activation during startup.
+
+- Show guest explanations before approval, flag incomplete writes in alerts, preserve rollback and proposal logs, and fix startup recovery, notification clicks, cache scheduling, dictation cancellation, delivery deadlines, Azure reasoning requests, app age counts and website builds.
+
+- Improve short commands and quiet speech in Nova and Chat, keep TinyASR as the default on every platform and offer optional automatic language downloads in Settings > Nova.
+
+- Dictate messages in Chat with built-in, on-device speech recognition for English, Spanish, Italian and Portuguese, and download more languages in Settings > Nova.
+
+- Start Nova's local voice without a download. TinyASR replaces Whisper Small, on-device speech works with hosted reasoning after you allow it for the session, and Nova uses a system voice until you download its own.
+
+- Fixed Nova dropping every "g" sound and shortening words such as "devices" and "encrypted" in spoken answers.
+
+- Add zoomable screenshots to the public docs and guides for runs, schedules, paired machines, the local MCP gateway, redaction, audit exports and model troubleshooting.
+
+- Keep public guides independent of app releases and distinguish agent versions from app compatibility requirements.
+
+- Document how to show and hide MFA audit account names and how to find, download, measure and select local models for Chat.
+
+- Schedule installed read-only agents for selected weekdays or a single date, review the next run and usage, and repair schedules affected by time zone changes. Existing Agent Team schedules keep their fixed UTC offsets.
+
+- Refine the OpenAdminOS homepage with a labelled illustration, a manual product tour, deployment and licensing guidance, and agent search by task, service or Graph permission.
+
+- Move menu bar questions into Chat for review, keep search failures and cache notices visible alongside model choices, improve Nova keyboard controls and make desktop actions easier to reach in smaller windows.
+
+- Cancel pending hosted Chat sends when the draft changes, open write reviews at the warnings, and improve keyboard navigation, setup, run history, Settings and narrow-window layouts.
+
+- Keep chats with unverified tenant history out of workspaces, open Runs on the active organization and clarify which built-in scripts require MXC.
+
+- Run macOS helper CI on Intel while retaining universal binary checks and Apple Silicon release verification.
+
+- Ask questions in Chat from a completed report, choose which counts to include and return to the same conversation for another question.
+
+- Show or hide current Entra account names beside MFA gap audit IDs on this device. Saved results, exports, deliveries and model prompts stay free of those names.
+
+- Added a morning brief, monitoring alerts, device compliance investigations, Entra read-back after approved guest cleanup and searchable local resolution notes.
+
 - Use the shared provider fixture in desktop tests for concurrent chats, linked runs and Intune role verification.
 
+- Mask full names in pasted text and spreadsheet cells and withhold individual MFA, passwordless and password reset fields when posture redaction is on. Omit incomplete records from shortened prompts, Nova clarifications and oversized Graph results.
+
 - Keep imported sandbox reports out of Chat run links and Intune role removal reviews.
+
+- Browse 15 local models by hardware fit, review downloads and measure speed in Ollama or LM Studio, with signed catalog checks available in builds that pin a publisher key.
 
 - Start a fresh, reviewed Intune role removal from Runs after deleting the original Chat conversation.
 
 - Keep Chat investigations running across conversations and window reloads, follow agent reviews from the sidebar, ask about selected inactive devices, correlate sign-in failures, and distinguish pending Intune changes from verified roles and effective access.
+
+- Use Windows AI for local text Chat and agent runs on compatible Copilot+ PCs, with separate approval for helper installation and any model download.
 
 - Added a read-only MFA gap audit that flags admins and guests, distinguishes missing registration from unusable methods and reviews Conditional Access policies.
 
@@ -179,6 +235,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Fixed an intermittent companion draft test failure by waiting for navigation to finish.
 - Prevented desktop MCP setup from saving a temporary macOS helper path when OpenAdminOS runs from a translocated location.
 - Fixed intermittent desktop MCP tests that checked window and capture calls before the helper reported them.
 - Fixed Windows desktop MCP validation for omitted optional choices, including the default snapshot and find modes.

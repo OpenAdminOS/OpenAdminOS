@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { load as parseYaml } from "js-yaml";
+import { Lexer, type Token } from "marked";
 
+import { readWebpDimensions } from "../../lib/webp";
 import { SITE_URL, SOCIAL_IMAGE_PATH, absoluteUrl } from "../seo";
 
 export interface BlogPostLink {
@@ -32,6 +34,7 @@ export type MarkdownBlock =
   | {
       type: "unordered-list" | "ordered-list";
       items: string[];
+      sourceList: boolean;
     }
   | {
       type: "table";
@@ -190,6 +193,54 @@ export function blogPostUrl(post: Pick<BlogPost, "slug">) {
   return absoluteUrl(blogPostPath(post));
 }
 
+export function blogFaqSchema(post: BlogPost) {
+  const start = post.blocks.findIndex(
+    (block) => block.type === "heading" && block.level === 2 && block.text === "FAQ",
+  );
+  if (start === -1) return;
+
+  const questions: Array<{ name: string; parts: string[] }> = [];
+  for (const block of post.blocks.slice(start + 1)) {
+    if (block.type === "heading") {
+      if (block.level === 2) break;
+      questions.push({ name: block.text, parts: [] });
+    } else if (block.type === "paragraph") {
+      questions.at(-1)?.parts.push(plainInlineText(block.text));
+    } else if (block.type === "unordered-list" || block.type === "ordered-list") {
+      questions.at(-1)?.parts.push(...block.items.map(plainInlineText));
+    }
+  }
+
+  const mainEntity = questions
+    .map(({ name, parts }) => ({
+      "@type": "Question",
+      name,
+      acceptedAnswer: { "@type": "Answer", text: parts.join(" ").trim() },
+    }))
+    .filter((question) => question.name.trim() && question.acceptedAnswer.text);
+  if (mainEntity.length === 0) return;
+
+  return { "@type": "FAQPage", "@id": `${blogPostUrl(post)}#faq`, mainEntity };
+}
+
+function plainInlineText(text: string): string {
+  function render(tokens: Token[]): string {
+    return tokens.map((token) => {
+      switch (token.type) {
+        case "strong":
+        case "link":
+          return token.tokens === undefined ? token.raw : render(token.tokens);
+        case "codespan":
+          return token.text;
+        default:
+          return token.raw;
+      }
+    }).join("");
+  }
+
+  return render(Lexer.lexInline(text, { gfm: false }));
+}
+
 export function blogPostingSchema(post: BlogPost) {
   const url = blogPostUrl(post);
 
@@ -300,7 +351,7 @@ function readBlogPost(filePath: string): BlogPost {
     authorName: author ?? AUTHOR_NAME,
     authorType: author === undefined ? "Organization" : "Person",
     imagePath: `/blog/og/${slug}.png`,
-    imageAlt: `${title} - OpenAdminOS blog preview`,
+    imageAlt: `${title} - OpenAdminOS blog`,
     publishedAt: optionalString(frontmatter.published_at, "published_at", filePath) ?? PUBLISHED_AT,
     updatedAt: optionalString(frontmatter.updated_at, "updated_at", filePath) ?? UPDATED_AT,
     readingTime: `${Math.max(4, Math.ceil(wordCount / 220))} min read`,
@@ -311,13 +362,18 @@ function readBlogPost(filePath: string): BlogPost {
       .filter((block): block is Extract<MarkdownBlock, { type: "heading" }> => block.type === "heading" && block.level === 2)
       .map((block) => ({ id: block.id, text: block.text })),
     blocks,
-    relatedLinks: RELATED_LINKS_BY_SLUG[slug] ?? [],
+    relatedLinks: RELATED_LINKS_BY_SLUG[slug] ?? [
+      { href: "/compare", label: "Compare IT admin tools" },
+      { href: "/registry", label: "Agent registry" },
+      { href: "/trust-model", label: "Trust model" },
+    ],
   };
 }
 
 function parseMarkdownBlocks(markdown: string, filePath: string): MarkdownBlock[] {
   const lines = markdown.split("\n");
   const blocks: MarkdownBlock[] = [];
+  let sourceList = false;
   let index = 0;
 
   while (index < lines.length) {
@@ -331,6 +387,7 @@ function parseMarkdownBlocks(markdown: string, filePath: string): MarkdownBlock[
     const headingMatch = line.match(/^(##|###)\s+(.+)$/);
     if (headingMatch?.[1] && headingMatch[2]) {
       const text = headingMatch[2].trim();
+      sourceList = text === "Related guides and sources";
       blocks.push({
         type: "heading",
         level: headingMatch[1] === "##" ? 2 : 3,
@@ -358,7 +415,7 @@ function parseMarkdownBlocks(markdown: string, filePath: string): MarkdownBlock[
         items.push((lines[index] ?? "").trim().replace(/^- /, ""));
         index += 1;
       }
-      blocks.push({ type: "unordered-list", items });
+      blocks.push({ type: "unordered-list", items, sourceList });
       continue;
     }
 
@@ -368,7 +425,7 @@ function parseMarkdownBlocks(markdown: string, filePath: string): MarkdownBlock[
         items.push((lines[index] ?? "").trim().replace(/^\d+\.\s+/, ""));
         index += 1;
       }
-      blocks.push({ type: "ordered-list", items });
+      blocks.push({ type: "ordered-list", items, sourceList });
       continue;
     }
 
@@ -428,36 +485,6 @@ function parseImage(line: string, filePath: string): Extract<MarkdownBlock, { ty
   }
 
   return { type: "image", src, alt, caption, ...dimensions };
-}
-
-function readWebpDimensions(data: Buffer) {
-  if (data.toString("ascii", 0, 4) !== "RIFF" || data.toString("ascii", 8, 12) !== "WEBP") {
-    return;
-  }
-
-  // The first WebP chunk carries the canvas size. Its payload starts at byte 20.
-  switch (data.toString("ascii", 12, 16)) {
-    case "VP8X":
-      if (data.length < 30) return;
-      return {
-        width: data.readUIntLE(24, 3) + 1,
-        height: data.readUIntLE(27, 3) + 1,
-      };
-    case "VP8L": {
-      if (data.length < 25 || data[20] !== 0x2f) return;
-      const packed = data.readUInt32LE(21);
-      return {
-        width: (packed & 0x3fff) + 1,
-        height: ((packed >>> 14) & 0x3fff) + 1,
-      };
-    }
-    case "VP8 ":
-      if (data.length < 30 || data.readUIntBE(23, 3) !== 0x9d012a) return;
-      return {
-        width: data.readUInt16LE(26) & 0x3fff,
-        height: data.readUInt16LE(28) & 0x3fff,
-      };
-  }
 }
 
 function parseTable(lines: string[]): Extract<MarkdownBlock, { type: "table" }> | null {

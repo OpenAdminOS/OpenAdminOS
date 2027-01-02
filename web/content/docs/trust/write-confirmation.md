@@ -19,7 +19,7 @@ An agent update that raises or removes a declared limit requires trust review. L
 
 ## Dry Run
 
-Choose **Dry run** beside Run on a write agent's detail page, or on its suggestion in Chat. Review the tenant, provider, and scopes, then start the dry run. It reads the tenant and prepares the same proposed actions and diff as a normal run.
+Choose **Dry run** beside **Prepare changes** on a write agent's detail page, or on its suggestion in Chat. Review the tenant, provider, and scopes, then start the dry run. It reads the tenant and prepares the same proposed actions and diff as a normal run.
 
 The result is labelled **Dry run: not applied** and states which tenant was left unchanged. There is no Apply button or confirmation phrase to enter. The host blocks Graph writes throughout planning, connector changes and notifications, and automatic result delivery. An agent that attempts a blocked operation receives a policy error. Tenant prompts still follow the selected provider's local or hosted data handling.
 
@@ -45,6 +45,8 @@ Danger flags require you to select **I have reviewed the flagged actions** as
 well as type the exact confirmation phrase before Apply is available. Warnings
 are informational. Flags remain in the run's history after approval or rejection.
 
+![Review of two proposed device retirements with a danger warning, review checkbox and empty confirmation field](/app/write-confirmation-light.webp "Check each target. Only enter the phrase shown for your own plan if you intend to apply it.")
+
 If the check cannot run, the screen says **Risk check could not run** and asks
 you to review every action manually. Typed confirmation remains available. A
 plan without flags still needs your review; the rules do not cover every risk.
@@ -53,6 +55,10 @@ plan without flags still needs your review; the rules do not cover every risk.
 
 If a write agent produces zero actions after filters are applied, the run completes as a no-op. It is not treated as a failed confirmation. An empty dry-run plan remains labelled **Dry run: not applied**.
 
+## Check the outcome
+
+Open [Runs](../features/runs.md#investigate-a-result) and check which actions succeeded. Approval records a decision. A failure or lost connection can leave some changes applied. Check the affected objects before starting another run. Use **Run actions → Copy run ID** to [trace the approval and service response](audit.md#trace-a-change).
+
 ## Reference
 
-The write safety matrix lists the current write-mode agents and their declared actions.
+The [write safety matrix](../generated/reference/write-safety-matrix.md) lists the current write-mode agents and their declared actions.

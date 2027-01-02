@@ -12,7 +12,8 @@ import { asksAboutMicrosoftRoadmap, definitionForResource, planChatContext } fro
 import { normalizeSourceUrl } from "../../src/shared/chat-steps.js";
 import { desktopChatToolMcpName, isMcpChatToolName, isPortalChatToolName, isDesktopChatToolName, isTenantTool, mcpChatServerOf, type McpChatContext, type McpChatServer, type McpChatTool } from "./tools.js";
 import { isSplashtopReadTool } from "../splashtop/reads.js";
-import { MCP_CATALOG } from "../mcp/catalog.js";
+import { isMicrosoftAdminTool } from "../mcp/microsoft-admin.js";
+import { MCP_CATALOG, MICROSOFT_ADMIN_URL } from "../mcp/catalog.js";
 
 export const LEARN_SERVER_ID = "microsoft-learn";
 export const RELEASE_COMMUNICATIONS_SERVER_ID = "release-communications";
@@ -150,7 +151,7 @@ function topicPattern(topic: string): RegExp {
  * Every catalog server, installed or not. Their names settle which server
  * a longer name belongs to even when that server is off for this answer.
  */
-const CATALOG_SERVERS: readonly McpChatServer[] = MCP_CATALOG.map(mcpChatServerOf);
+const CATALOG_SERVERS: readonly McpChatServer[] = MCP_CATALOG.filter(entry => entry.auth === "none").map(mcpChatServerOf);
 
 /** A host such as mcp.windowsforum.com, as opposed to a product name. */
 function isHostName(name: string): boolean {
@@ -462,6 +463,9 @@ export function toolStepStart(
     };
   }
   if (tool === "web_search") return { kind: "tool", title: "Searching the web", origin: "model", originLabel: modelLabel };
+  if (isMicrosoftAdminTool(tool)) {
+    return { kind: "mcp", title: "Querying Microsoft MCP Server for IT Admins", detail: tool, origin: "graph", originLabel: new URL(MICROSOFT_ADMIN_URL).host };
+  }
   if (isSophosReadTool(tool)) {
     return { kind: "tool", title: "Reading Sophos Central", origin: "graph", originLabel: "Sophos Central API" };
   }
@@ -482,6 +486,7 @@ export function toolStepStart(
 
 /** The query writer's params passed every check and are being sent: the MCP step shows them exactly. */
 export function toolStepSending(tool: IntuneChatInvestigationToolName, params: Record<string, unknown>, mcp: McpChatTool | undefined): Partial<IntuneChatStep> {
+  if (isMicrosoftAdminTool(tool)) return { detail: tool, sent: JSON.stringify(params) };
   return { detail: mcp?.tool ?? tool, sent: mcpSentText(params) };
 }
 
@@ -517,6 +522,14 @@ export function toolStepFinish(entry: IntuneChatToolTraceEntry, readsItem = fals
     return { status: "completed", title: `Asked ${serverName}`, detail: `${tool} · ${item || (count > 0 ? shown : `answer from ${host}`)}${more}`, durationMs };
   }
   if (entry.tool === "web_search") return entry.error ? { status: "failed", title: "Web search failed", detail: entry.error, durationMs } : { status: "completed", title: "Searched the web", detail: entry.resultSummary, durationMs };
+  if (isMicrosoftAdminTool(entry.tool)) {
+    const server = "Microsoft MCP Server for IT Admins";
+    const title = !entry.error ? `Asked ${server}` : !entry.params ? `Did not send a ${server} query`
+      : /returned an error|refused access|protocol error|answered HTTP/.test(entry.error)
+        ? `${server} returned an error` : `Could not reach ${server}`;
+    return { status: entry.error ? "failed" : "completed", title, detail: `${entry.tool} · ${entry.error ?? entry.resultSummary}`,
+      sent: entry.params ? JSON.stringify(entry.params) : undefined, durationMs };
+  }
   if (isSophosReadTool(entry.tool)) {
     return entry.error
       ? { status: "failed", title: "Sophos Central read failed", detail: entry.error, durationMs }
@@ -621,6 +634,7 @@ export function toolDecision(tool: IntuneChatInvestigationToolName, params: unkn
   if (isPortalChatToolName(tool)) return "Chose to use the managed portal";
   if (isDesktopChatToolName(tool)) return `Chose to use ${desktopChatToolMcpName(tool)}`;
   if (isMcpChatToolName(tool)) return `Chose to ask ${mcp?.serverName ?? "an MCP server"}`;
+  if (isMicrosoftAdminTool(tool)) return "Chose Microsoft MCP Server for IT Admins";
   if (isSophosReadTool(tool)) return "Chose to read Sophos Central";
   if (isSplashtopReadTool(tool)) return `Chose to read Splashtop ${splashtopToolLabel(tool)}`;
   if (tool === "query_cache" || tool === "count_cached") {

@@ -521,7 +521,7 @@ describe("Connect Microsoft 365 after local model setup", () => {
     await user.click(await screen.findByRole("button", { name: "Check again" }));
     expect(await screen.findByRole("heading", { name: "OpenAdmin 8B is ready on this device" })).toBeInTheDocument();
     expect(bridge.completeFirstRunScan).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Open Chat" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(await screen.findByRole("heading", { level: 1, name: MICROSOFT_STEP_COPY.title })).toBeInTheDocument();
     expect(bridge.completeFirstRunScan).toHaveBeenCalledWith();
     await user.click(screen.getByRole("button", { name: MICROSOFT_STEP_COPY.notNow }));

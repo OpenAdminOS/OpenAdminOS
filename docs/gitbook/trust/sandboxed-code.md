@@ -1,26 +1,26 @@
 ---
 title: "Sandboxed code"
-description: "How OpenAdminOS treats experimental MXC-backed arbitrary-code execution."
+description: "Which built-in agents use Microsoft eXecution Containers and how to check isolation."
 ---
 
 # Sandboxed code
 
+OpenAdminOS uses the manifest interpreter for standard YAML agents. The host checks the active organization, permissions and allowed requests. Every write requires review. These controls apply even when Microsoft eXecution Containers (MXC) are turned off.
+
 The built-in [Device health PowerShell skill](../agents/powershell-skill.md) uses a separate isolation check. It requires Docker Desktop on Windows and macOS, or bubblewrap and PowerShell on Linux. Only the two bundled, verified scripts can run. They receive JSON containing the sync times or compliance states needed for the check. OpenAdminOS keeps credentials, device IDs and names outside the scripts.
 
-OpenAdminOS currently runs normal agents as reviewed YAML Agent Templates. Those agents do not require Microsoft eXecution Containers (MXC); they keep using the manifest interpreter, Microsoft Graph preflight, and write-confirmation gates.
-
-MXC is reserved for future arbitrary-code agents. That path fails closed when MXC is disabled, unavailable, or failing its probe. OpenAdminOS does not fall back to running untrusted code in the Electron process.
+MXC is experimental and off by default. The built-in Intune Device Posture Auditor, Intune RBAC Auditor and Intune RBAC Hardener require it for their scripts. Enable **Experimental sandboxed code** in **Settings > General** on a supported host. If MXC is disabled or its checks fail, those scripts cannot start. OpenAdminOS never falls back to running them directly in Electron.
 
 Settings -> About shows the sandbox state and, when the SDK reports them, the available MXC methods, Windows isolation tier, and host-prep warnings:
 
-- `Disabled` means `OPENADMINOS_EXPERIMENTAL_MXC=1` is not set. YAML agents still work.
+- `Disabled` means the sandbox setting is off. The environment variable `OPENADMINOS_EXPERIMENTAL_MXC=1` sets the initial default only. The app remembers your choice.
 - `MXC available` means the SDK probe reported a usable backend on this host.
 - `Unavailable` means the SDK or host backend is missing or unsupported.
 - `Probe error` means the MXC probe threw an error and sandboxed code stays disabled.
 
-MXC protects the local machine from untrusted code. It is not the tenant trust boundary. Microsoft's MXC repo currently describes the SDK as early preview and warns that generated policies can still be overly permissive, so OpenAdminOS keeps its own broker and tenant safeguards in front. Sandboxed code never receives MSAL tokens, keychain secrets, provider credentials, connector credentials, clipboard access, unrestricted filesystem access, or direct network access.
+MXC limits what a script can access on this computer. The host enforces tenant isolation separately. Microsoft's MXC repo currently describes the SDK as early preview and warns that generated policies can still be overly permissive, so OpenAdminOS keeps its own broker and tenant safeguards in front. Sandboxed code never receives MSAL tokens, keychain secrets, provider credentials, connector credentials, clipboard access, unrestricted filesystem access, or direct network access.
 
-Future sandboxed agents must talk to the trusted host through the sandbox broker:
+Sandboxed scripts request actions from the host through the sandbox broker.
 
 - `graph.request` for declared read-only Graph calls.
 - `llm.complete` for host-mediated model calls.

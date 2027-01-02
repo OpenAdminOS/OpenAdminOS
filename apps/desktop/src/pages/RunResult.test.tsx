@@ -15,12 +15,135 @@ import {
   createMockAppState,
   makeMockBridge,
   mockProviders,
+  mockTenant,
   renderRoute,
   renderWithAppState,
 } from "../test/test-utils";
 import { readPendingIntent } from "../setup/pending-intent";
+import { chatDraftKey, chatDraftSlot, readComposerDraft, writeChatDraft } from "../shared/chat-drafts";
+import type { RunRecord } from "../shared/openAdminOS";
+
+describe("Ask about a report from Runs", () => {
+  const date = "2026-12-01T10:00:00.000Z";
+  const conversation = { id: "mfa-chat", title: "MFA gap audit", tenantId: mockTenant.id, createdAt: date, updatedAt: date };
+  const slot = chatDraftSlot(conversation.id, mockTenant);
+  const preview = {
+    conversationId: conversation.id, tenantId: mockTenant.id, runId: "manual-mfa", digest: "a".repeat(64),
+    finishedAt: date, thresholds: "", rows: [], total: 2, omitted: 0,
+    summary: { title: conversation.title, fields: [
+      { key: "r0", label: "Reported accounts", value: 35 }, { key: "r7", label: "Admins without usable MFA", value: 3 },
+    ] },
+  };
+  function show(overrides: Partial<RunRecord> = {}, response = { conversation, preview }) {
+    const run: RunRecord = {
+      id: preview.runId, tenantId: mockTenant.id, agentSlug: "mfa-gap-audit", status: "completed",
+      queuedAt: date, finishedAt: date, logs: [], steps: [], summary: "Private report text",
+      briefSource: { mode: "read", homeAccountId: mockTenant.homeAccountId! },
+      result: { overview: [{ reported: 35 }], gapBreakdown: [{ admins: 3 }] }, ...overrides,
+    };
+    const bridge = makeMockBridge({ openRunConversation: vi.fn(async () => response) }, createMockAppState({ runs: [run] }));
+    renderWithAppState(<Routes>
+      <Route path="/runs/:id" element={<RunResult />} />
+      <Route path="/chat/mfa-chat" element={<p>Report conversation</p>} />
+    </Routes>, { bridge, route: "/runs/" + run.id });
+    return bridge;
+  }
+  async function ask() {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Ask about this result" }));
+  }
+
+  it("reviews an unconfirmed delivery by reference without rerunning the agent", async () => {
+    const bridge = show({ steps: [{
+      runId: preview.runId, id: "step_delivery_1", label: "Send run report to WhatsApp", status: "failed",
+      startedAt: date, finishedAt: date, deliveryIssue: "unconfirmed",
+      detail: "Delivery unconfirmed. Check the original destination before resending.",
+    }] });
+    const issue = within(await screen.findByRole("region", { name: "Report delivery" }));
+    expect(issue.getByText(/Delivery unconfirmed/)).toBeInTheDocument();
+    await userEvent.setup().click(issue.getByRole("button", { name: "Review resend" }));
+    expect(bridge.reviewRunDelivery).toHaveBeenCalledWith(preview.runId, "step_delivery_1");
+    expect(bridge.startRun).not.toHaveBeenCalled();
+  });
+
+  it("opens the report chat using only references, without sending or rerunning", async () => {
+    const bridge = show();
+    await ask();
+    expect(await screen.findByText("Report conversation")).toBeInTheDocument();
+    expect(bridge.openRunConversation).toHaveBeenCalledWith(preview.runId);
+    expect(JSON.parse(sessionStorage.getItem(chatDraftKey(slot))!)).toEqual({
+      text: "", selection: { runId: preview.runId, digest: preview.digest, rowIds: ["r0", "r7"] },
+    });
+    expect(bridge.startRun).not.toHaveBeenCalled();
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, { runId: preview.runId, digest: preview.digest, rowIds: [] },
+    { runId: "other", digest: "b".repeat(64), rowIds: ["r1"] }])("preserves previous drafts and deselections (%j)", async selection => {
+    writeChatDraft(slot, "Existing question", selection);
+    show();
+    await ask();
+    expect(await screen.findByText("Report conversation")).toBeInTheDocument();
+    expect(readComposerDraft(slot)).toEqual({ text: "Existing question", selection });
+    if (selection?.runId !== preview.runId) expect(screen.getByText(/existing draft was kept/)).toBeInTheDocument();
+  });
+
+  it("explains how to replace an older report without guessing its account", async () => {
+    const bridge = show({ briefSource: undefined });
+    await ask();
+    expect(await screen.findByText(/Choose Run again/)).toBeInTheDocument();
+    expect(bridge.openRunConversation).not.toHaveBeenCalled();
+  });
+
+  it("rejects a response for a different organization", async () => {
+    show({}, { conversation, preview: { ...preview, tenantId: "other" } });
+    await ask();
+    expect(await screen.findByText(/Could not verify the conversation/)).toBeInTheDocument();
+    expect(screen.queryByText("Report conversation")).toBeNull();
+  });
+
+  it.each([{ dryRun: true }, { tenantId: "other" }, { agentSlug: "stale-guest-cleanup" },
+    { agentSlug: "find-inactive-devices", result: { buckets: { retire: [], stale: [], warn: [] } } },
+  ])("omits unsupported reports (%j)", async change => {
+    show(change);
+    await screen.findByRole("region", { name: "Run status" });
+    expect(screen.queryByRole("button", { name: "Ask about this result" })).toBeNull();
+  });
+});
 
 describe("RunResult write confirmation", () => {
+  it("shows each guest and the full caution before typed confirmation", async () => {
+    const user = userEvent.setup();
+    const actions = [
+      { label: "Disable Alex (alex@example.test)", description: "Check with Alex’s sponsor before disabling this guest." },
+      {
+        label: "Disable Blake (blake@example.test)",
+        description: "Blake has not signed in since the migration began. The account may still be needed for the final review of the tenant configuration. Verify with the project owner before disabling it.",
+      },
+    ].map((details, index) => ({
+      ...details, id: `graph-write:${index}`, kind: "graph-write", severity: "destructive" as const,
+      request: { method: "PATCH" as const, path: `/users/guest-${index}`, body: { accountEnabled: false } },
+    }));
+    const run = createAwaitingConfirmationRun({
+      agentSlug: "stale-guest-cleanup",
+      plan: { summary: "Disable two guests", confirmationPhrase: "DISABLE 2 GUESTS", actions },
+    });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    for (const action of actions) {
+      const label = await screen.findByText(action.label);
+      expect(label).not.toHaveClass("truncate");
+      const description = within(label.parentElement!).getByText(action.description);
+      expect(description).toBeVisible();
+      expect(description).not.toHaveClass("truncate");
+      expect(description).toHaveClass("[overflow-wrap:anywhere]");
+    }
+    const apply = screen.getByRole("button", { name: "Apply 2 changes" });
+    expect(apply).toBeDisabled();
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), "DISABLE 2 GUESTS");
+    expect(apply).toBeEnabled();
+    expect(bridge.confirmRun).not.toHaveBeenCalled();
+  });
+
   it("keeps a missing pending plan rejectable without offering cancellation or approval", async () => {
     const user = userEvent.setup();
     const run = createAwaitingConfirmationRun({ plan: undefined });
@@ -372,6 +495,8 @@ describe("RunResult write confirmation", () => {
     const applyButton = screen.getByRole("button", { name: "Apply 2 changes" });
     const phraseInput = screen.getByRole("textbox", { name: "Type confirmation phrase" });
 
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+    expect(phraseInput).not.toHaveFocus();
     expect(applyButton).toBeDisabled();
 
     await user.type(phraseInput, "offboard 2 devices");
@@ -876,6 +1001,7 @@ it("opens run details on the Logs tab when a failed run has no error playbook", 
     plan: undefined,
     error: undefined,
     result: undefined,
+    logs: [{ id: "log-1", runId: "run-write-1", timestamp: "2026-10-10T10:01:00.000Z", level: "error", message: "Request failed" }],
     finishedAt: "2026-10-10T10:01:00.000Z",
   });
   const bridge = makeMockBridge(
@@ -887,6 +1013,19 @@ it("opens run details on the Logs tab when a failed run has no error playbook", 
   expect(await screen.findByText("Run failed before producing a result. See the Logs tab for details.")).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByRole("region", { name: "Run status" })).toHaveTextContent("Open Run details below for the logs.");
+});
+
+it("offers recovery without directing a failed run to empty logs", async () => {
+  const run = createAwaitingConfirmationRun({
+    status: "failed", plan: undefined, error: "Failure at /tmp/provider/session.log", result: undefined, logs: [],
+  });
+  const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [createMockAgent({ slug: run.agentSlug })], runs: [run] }));
+  renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+
+  expect(await screen.findByText("Run failed before producing a result.")).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "false");
+  expect(screen.getByRole("region", { name: "Run status" })).toHaveTextContent("Check the agent configuration");
+  expect(screen.queryByText(/\/tmp\/provider|for the logs|See the Logs tab|Check the logs/)).toBeNull();
 });
 
 function renderWithPreflight(runId: string, bridge: ReturnType<typeof makeMockBridge>) {

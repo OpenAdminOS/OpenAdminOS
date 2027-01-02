@@ -10,7 +10,8 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { partIdsFor, providerCatalog, qualifyScope, requestedScopes, type IntuneChatStep, type IntuneChatStreamEvent } from "@openadminos/agent-sdk";
+import { partIdsFor, providerCatalog, qualifyScope, requestedScopes, type IntuneChatStep, type IntuneChatStreamEvent, type RunLlmApi } from "@openadminos/agent-sdk";
+import { createLemonadeLlm, createLmStudioLlm } from "@openadminos/runtime";
 
 import type { AppStateStore } from "../state.js";
 import { stubStoppedOllama } from "../../tests/provider-cli-fixtures.js";
@@ -32,6 +33,7 @@ beforeEach(stubStoppedOllama);
 const RECORDED_LEARN_SEARCH = readFileSync(new URL("./fixtures/learn-docs-search.json", import.meta.url), "utf8");
 
 const roadmapRequests: Array<Record<string, unknown>> = [];
+const learnRequests: string[] = [];
 const ROADMAP_QUESTION = "are there any relevant roadmap items for my m365 tenant?";
 const ROADMAP_ERROR = "Roadmap data is temporarily unavailable.";
 
@@ -54,10 +56,14 @@ function buildServer(kind: "learn" | "kql" | "roadmap"): McpServer {
     });
   } else if (kind === "learn") {
     server.registerTool("microsoft_docs_search", { description: "Search Microsoft documentation.", inputSchema: { query: z.string() } },
-      async ({ query }) => ({ content: [{ type: "text", text: query.includes("recorded") ? JSON.stringify(JSON.parse(RECORDED_LEARN_SEARCH)) : JSON.stringify({ results: query.includes("nothing") ? [] : [
-        { title: "Microsoft Defender for Endpoint on Mac", content: `Results for ${query}: needs full disk access.`, contentUrl: "https://learn.microsoft.com/defender-endpoint/microsoft-defender-endpoint-mac" },
-        { title: "Prerequisites and system requirements", content: "Three latest macOS releases.", contentUrl: "https://learn.microsoft.com/defender-endpoint/mac-requirements" },
-      ] }) }] }));
+      async ({ query }) => {
+        learnRequests.push(query);
+        const search = query.includes("recorded") ? JSON.parse(RECORDED_LEARN_SEARCH) : { results: query.includes("nothing") ? [] : [
+          { title: "Microsoft Defender for Endpoint on Mac", content: `Results for ${query}: needs full disk access.`, contentUrl: "https://learn.microsoft.com/defender-endpoint/microsoft-defender-endpoint-mac" },
+          { title: "Prerequisites and system requirements", content: "Three latest macOS releases.", contentUrl: "https://learn.microsoft.com/defender-endpoint/mac-requirements" },
+        ] };
+        return { content: [{ type: "text", text: JSON.stringify(search) }] };
+      });
   } else {
     server.registerTool("search_kql_queries", { description: "Search community KQL queries.", inputSchema: { query: z.string() } },
       async ({ query }) => ({ content: [{ type: "text", text: query.includes("nothing") ? "" : JSON.stringify({ queries: [
@@ -123,6 +129,7 @@ async function withHarness(run: (harness: Harness) => Promise<void>, options: {
   noTenant?: boolean;
   /** The active provider and its model, in place of Ollama with llama3.1:8b. */
   provider?: { id: string; model: string };
+  llm?: RunLlmApi;
 } = {}): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "openadminos-chat-steps-e2e-"));
   const statePath = join(dir, "state.json");
@@ -176,7 +183,7 @@ async function withHarness(run: (harness: Harness) => Promise<void>, options: {
       request: async (request) => { graphPaths.push(request.path); return options.graphResponses?.[request.path] ?? { value: [] }; },
       };
     },
-    llmFactory: () => ({
+    llmFactory: () => options.llm ?? ({
       available: true, defaultModel: "llama3.1:8b",
       ...(options.incremental ? { streamsIncrementally: true } : {}),
       async complete(options) {
@@ -249,6 +256,104 @@ const kinds = (steps: readonly IntuneChatStep[] | undefined) => (steps ?? []).ma
 /** The model's classification, shown on the model step that decided the kind. */
 const classifiedAs = (steps: readonly IntuneChatStep[] | undefined) =>
   (steps ?? []).flatMap((step) => (step.kind === "answer" ? (step.detail ?? "").split(" · ") : [])).find((part) => /^(?:Classified as|Treated as|The model gave no)/.test(part));
+
+describe("Chat checks local model replies before acting on them", () => {
+  const model = "qwen3-8b";
+  const question = { content: "Which devices are cached here?", refreshIfStale: false };
+  const read = { kind: "tenant", sources: [], tool: "query_cache", params: { resource: "managedDevices", limit: 1 } };
+  const answer = { final: true, answer: "The cached device is MAC-00." };
+  const delta = (value: object) => `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(value) }, finish_reason: null }] })}\n\n`;
+  const end = (reason: string) => `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: reason }] })}\n\ndata: [DONE]\n\n`;
+  const complete = (value: object, reason: string) => JSON.stringify({ choices: [{ message: { content: JSON.stringify(value) }, finish_reason: reason }] });
+
+  for (const [id, create] of [["lm-studio", createLmStudioLlm], ["lemonade", createLemonadeLlm]] as const) {
+    it(`${id} dispatches a complete read once and rejects incomplete requests, answers and public queries`, async () => {
+      const requests: string[] = [];
+      const replies: string[] = [];
+      const server = createServer(async (req, res) => {
+        if (req.url === "/v1/models") {
+          res.end(JSON.stringify({ data: [{ id: model, downloaded: true, labels: ["chat"] }] }));
+          return;
+        }
+        if (req.url !== "/v1/chat/completions") { res.writeHead(404).end(); return; }
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const body = Buffer.concat(chunks).toString("utf8");
+        requests.push(body);
+        res.setHeader("content-type", JSON.parse(body).stream ? "text/event-stream" : "application/json");
+        res.end(replies.shift() ?? "");
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+      try {
+        await withHarness(async ({ store }) => {
+          await store.setChatInvestigationMode("always-agentic");
+          const events: IntuneChatStreamEvent[] = [];
+          const ask = () => store.streamIntuneChatMessage(question, (event) => events.push(event));
+          for (const [body, problem] of [
+            [delta(read), /stopped sending/],
+            [delta(read) + "data: {private-malformed-data\n\ndata: [DONE]\n\n", /malformed reply/],
+            [delta(read) + end("length"), /output limit/],
+            [delta(read) + end("content_filter"), /filtered the reply/],
+            [complete(read, "length"), /output limit/],
+            [delta({ kind: "docs", ...answer }) + end("length"), /output limit/],
+          ] as const) {
+            events.length = requests.length = 0;
+            replies.push(body);
+            const result = body.startsWith("data:") ? await ask() : await store.sendIntuneChatMessage(question);
+            const message = result.assistantMessage;
+            assert.equal(message.status, "failed", message.content);
+            assert.match(message.content, problem);
+            assert.doesNotMatch(message.content, /MAC-00|query_cache|private-malformed-data/);
+            assert.equal(message.modelFit, undefined);
+            if (body.includes("MAC-00")) {
+              const drafts = events.flatMap((e) => e.type === "delta" ? [e.content] : []);
+              assert.ok(drafts.some((draft) => draft.includes("MAC-00")));
+              assert.equal(drafts.at(-1), "", "the interrupted draft is withdrawn");
+            }
+            assert.equal(message.toolTrace?.length ?? 0, 0);
+            assert.equal(events.some((e) => e.type === "tool-step-start"), false);
+            assert.equal(requests.length, 1, "no automatic retry, fallback or tool result");
+            const saved = (await store.getIntuneChatMessages(result.conversation.id)).at(-1)!;
+            assert.equal(saved.content, message.content);
+            assert.equal(saved.status, "failed");
+          }
+
+          events.length = requests.length = 0;
+          replies.push(delta(read) + end("stop"), delta(answer) + end("stop"));
+          const result = await ask();
+          assert.equal(result.assistantMessage.status, "completed", result.assistantMessage.content);
+          assert.deepEqual(events.flatMap((e) => e.type === "tool-step-start" ? [e.tool] : []), ["query_cache"]);
+          assert.equal(requests.length, 2);
+          assert.match(requests[1]!, /MAC-00/);
+
+          requests.length = learnRequests.length = 0;
+          replies.push(delta({ kind: "docs", sources: ["microsoft-learn"], tool: learnTool, params: {} }) + end("stop"),
+            complete({ query: "Defender for macOS" }, "length"));
+          const docs = (await store.streamIntuneChatMessage({ content: DOCS_QUESTION }, () => {})).assistantMessage;
+          assert.equal(docs.status, "failed");
+          assert.match(docs.content, /output limit/);
+          assert.equal(requests.length, 2);
+          assert.match(requests[1]!, /Tool: microsoft_docs_search/);
+          assert.deepEqual(learnRequests, [], "the interrupted query never reached the MCP host");
+
+          await store.setChatInvestigationMode("always-deterministic");
+          requests.length = events.length = 0;
+          replies.push('data: {"choices":[{"delta":{"content":"Unfinished answer"}}]}\n\n');
+          const direct = (await ask()).assistantMessage;
+          assert.equal(direct.status, "failed");
+          assert.match(direct.content, /stopped sending/);
+          assert.doesNotMatch(direct.content, /Unfinished answer/);
+          assert.equal(direct.failureParts?.partialLength, 0);
+          assert.deepEqual(events.flatMap((e) => e.type === "delta" ? [e.content] : []), ["Unfinished answer", ""]);
+          assert.equal(requests.length, 1);
+        }, { provider: { id, model }, llm: create({ defaultModel: model, endpoint }) });
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+  }
+});
 
 describe("Microsoft 365 roadmap routing", () => {
   for (const installed of [false, true]) {
@@ -446,7 +551,15 @@ describe("Chat steps, sources and follow-ups end to end", () => {
       const liveMcp = live!.find((step) => step.kind === "mcp")!;
       assert.equal(liveMcp.sent, "Defender for Endpoint on macOS");
       // The query writer saw the admin's question and the tool, never the tenant name or the answering model's prompt.
+      assert.equal(prompts.length, 2, "one tool selection and one answer");
+      assert.match(prompts[0]!.system, /mcp__microsoft-learn__microsoft_docs_search: Microsoft Learn \(sends params to 127\.0\.0\.1\)/);
+      for (const { system } of prompts) {
+        const listings = system.matchAll(/<tenant_data source="third-party:[^"]+:tool" nonce="([a-f0-9]+)">\n([\s\S]*?)\n<\/tenant_data nonce="\1">/g);
+        for (const [, , data] of listings) assert.deepEqual(Object.keys(JSON.parse(data!)), ["description"]);
+      }
       assert.equal(writerPrompts.length, 1);
+      assert.match(writerPrompts[0]!, /"required"\s*:\s*\[\s*"query"/);
+      assert.doesNotMatch(writerPrompts[0]!, /search_kql_queries/);
       assert.ok(writerPrompts[0]!.includes(`\n${DOCS_QUESTION}\n`), "the admin's question, fenced");
       assert.match(writerPrompts[0]!, /Tool: microsoft_docs_search on 127\.0\.0\.1/);
       assert.doesNotMatch(writerPrompts[0]!, /Contoso|contoso\.example|Tenant:|MAC-0/);
@@ -1472,10 +1585,137 @@ describe("Chat with no tenant connected (SPEC.md 4a, 2026-11-08)", () => {
     }, { noTenant: true });
   });
 
+  it("refuses unowned tenant evidence before binding a chat, admitting a turn or calling a model", async () => {
+    await withHarness(async ({ store, cache, prompts, graphBuilds, writerPrompts }) => {
+      const now = new Date().toISOString();
+      const conversationId = "chat_unverified";
+      const chat = cache.createConversation({ id: conversationId, title: "Previous devices", tenantId: null, now });
+      cache.insertMessage({ id: "previous", conversationId, role: "assistant", content: "Fabrikam-Laptop",
+        status: "completed", createdAt: now, tenantContext: true });
+      const input = { content: DOCS_QUESTION, conversationId };
+      const blocked = /used tenant data.*new conversation/i;
+      await assert.rejects(store.sendIntuneChatMessage(input), blocked);
+      await assert.rejects(store.streamIntuneChatMessage(input, () => {}), blocked);
+      await assert.rejects(store.startWindowChat(1, "unverified", input, () => {}, () => {}), blocked);
+      await assert.rejects(store.getIntuneChatMessages(conversationId), blocked);
+      assert.throws(() => cache.beginChatAttempt("adopt", { ...chat, tenantId: tenant.id }, {
+        id: "new", role: "user", conversationId, status: "completed", createdAt: now, content: input.content,
+      }, "test", false), blocked);
+      assert.equal(cache.getConversation(conversationId)?.tenantId, undefined);
+      assert.deepEqual(cache.listMessages(conversationId).map(message => message.id), ["previous"]);
+      assert.deepEqual([...prompts, ...writerPrompts, ...graphBuilds], []);
+    });
+  });
+
+  it("checks stored tenant tools even without a visible trace and keeps blocked history out of search", async () => {
+    await withHarness(async ({ store, cache, prompts }) => {
+      const now = new Date().toISOString();
+      for (const type of ["query_cache", "resolve_intune_access", "sophos_list_endpoints",
+        "splashtop_list_computers", "graph-cache-refresh", "agent-run", "saved-result"] as const) {
+        const conversationId = "unowned-" + type;
+        const messageId = "answer-" + type;
+        cache.createConversation({ id: conversationId, title: "Fabrikam laptops", tenantId: null, now });
+        cache.insertMessage({ id: messageId, conversationId, role: "assistant", content: "Fabrikam-serial",
+          status: "completed", createdAt: now });
+        if (type === "saved-result") cache.setChatResultContext(conversationId, { count: 1 }, now);
+        else cache.insertToolCall({ id: "call-" + type, conversationId, messageId, type, status: "completed", createdAt: now });
+        await assert.rejects(store.getIntuneChatMessages(conversationId), /used tenant data/, type);
+        await assert.rejects(store.sendIntuneChatMessage({ content: DOCS_QUESTION, conversationId }), /used tenant data/, type);
+        assert.equal(cache.getConversation(conversationId)?.tenantId, undefined);
+      }
+      const list = await store.listIntuneChatConversations();
+      assert.equal(list.length, 7);
+      assert.ok(list.every(entry => entry.unverifiedOwner && entry.title === "Organization unverified"));
+      assert.deepEqual(await store.searchIntuneChatConversations("Fabrikam"), []);
+      assert.deepEqual(await store.searchIntuneChatConversations("serial"), []);
+      assert.equal(prompts.length, 0);
+    });
+  });
+
+  it("checks chat ownership on both workspace paths and masks earlier copies on read and export", async () => {
+    await withHarness(async ({ store, cache }) => {
+      const now = new Date().toISOString();
+      const title = "Fabrikam laptops";
+      const conversationId = "unowned";
+      cache.createConversation({ id: conversationId, title, tenantId: null, now });
+      cache.insertMessage({ id: "documentation", conversationId, role: "assistant", content: "See Learn.",
+        status: "completed", questionKind: "docs", createdAt: now });
+      const moved = await store.createWorkspace({ tenantId: tenant.id, title, conversationId });
+      const linked = await store.createWorkspace({ tenantId: tenant.id, title: "Support" });
+      assert.equal((await store.linkWorkspaceConversation(linked.id, conversationId)).title, title);
+      assert.equal(moved.links[0]?.title, title);
+      // Simulate records linked before the ownership checks existed.
+      cache.insertToolCall({ id: "call", conversationId, messageId: "documentation",
+        type: "resolve_intune_access", status: "completed", createdAt: now });
+      await assert.rejects(store.linkWorkspaceConversation(linked.id, conversationId), /used tenant data/);
+      await assert.rejects(store.createWorkspace({ tenantId: tenant.id, title, conversationId }), /used tenant data/);
+      cache.createConversation({ id: "other", title, tenantId: "other-tenant", now });
+      await assert.rejects(store.createWorkspace({ tenantId: tenant.id, title, conversationId: "other" }), /does not match/);
+      const workspaces = await store.listWorkspaces();
+      assert.equal(workspaces.length, 2);
+      assert.equal(workspaces.find(item => item.id === moved.id)?.title, "Organization unverified");
+      for (const id of [moved.id, linked.id]) {
+        assert.equal((await store.getWorkspace(id))?.links[0]?.title, "Organization unverified");
+        assert.doesNotMatch(await store.exportWorkspaceDossier(id), /Fabrikam/);
+      }
+      assert.equal((await store.updateWorkspace(moved.id, { title: "Review" })).title, "Review");
+      assert.equal(cache.getConversation(conversationId)?.tenantId, undefined);
+    });
+  });
+
+  for (const removal of ["delete", "clear"] as const) {
+    it(`keeps workspace titles for verified and docs-only chats and masks unverified copies on ${removal}`, async () => {
+      await withHarness(async ({ store, cache }) => {
+        const now = new Date().toISOString();
+        const support = await store.createWorkspace({ tenantId: tenant.id, title: "Support" });
+        const cases = [];
+        for (const [id, title] of [["owned", "Contoso patch review"], ["docs", "Learn notes"], ["blocked", "Fabrikam laptops"]] as const) {
+          cache.createConversation({ id, title, tenantId: id === "owned" ? tenant.id : null, now });
+          const moved = await store.createWorkspace({ tenantId: tenant.id, title, conversationId: id });
+          await store.linkWorkspaceConversation(support.id, id);
+          cache.insertMessage({ id: "answer-" + id, conversationId: id, role: "assistant", content: "Answer",
+            status: "completed", createdAt: now, tenantContext: id !== "docs" });
+          cases.push({ id, workspaceId: moved.id, expected: id === "blocked" ? "Organization unverified" : title });
+        }
+        if (removal === "clear") await store.clearIntuneChatHistory();
+        else for (const { id } of cases) await store.deleteIntuneChatConversation(id);
+        const links = (await store.getWorkspace(support.id))!.links;
+        for (const { id, workspaceId, expected } of cases) {
+          assert.equal(cache.getConversation(id), undefined);
+          const workspace = await store.getWorkspace(workspaceId);
+          assert.equal(workspace?.title, expected);
+          assert.equal(workspace?.links[0]?.title, expected);
+          assert.equal(links.find(link => link.refId === id)?.title, expected);
+          assert.ok((await store.exportWorkspaceDossier(workspaceId)).includes(expected));
+        }
+        assert.doesNotMatch(await store.exportWorkspaceDossier(support.id), /Fabrikam/);
+      });
+    });
+  }
+
+  it("recognizes source rows stored before Chat tracked tenant evidence explicitly", async () => {
+    await withHarness(async ({ store, cache, prompts }) => {
+      const now = new Date().toISOString();
+      const conversationId = "chat_legacy_source";
+      cache.createConversation({ id: conversationId, title: "Inventory", tenantId: null, now });
+      cache.insertMessage({ id: "legacy", conversationId, role: "assistant", content: "One device",
+        status: "completed", createdAt: now,
+        sources: [{ resource: "managedDevices", label: "Devices", rows: 1, source: "cache" }] });
+      await assert.rejects(store.sendIntuneChatMessage({ content: DOCS_QUESTION, conversationId }), /used tenant data/);
+      assert.equal(cache.getConversation(conversationId)?.tenantId, undefined);
+      assert.equal(prompts.length, 0);
+    });
+  });
+
   it("binds a conversation started without a tenant to the tenant it is continued in", async () => {
     await withHarness(async ({ store, cache, script }) => {
       const now = new Date().toISOString();
       cache.createConversation({ id: "chat_guest", title: "Devices not synced", tenantId: null, now });
+      cache.insertMessage({ id: "docs", conversationId: "chat_guest", role: "assistant", content: "Read the documentation.",
+        questionKind: "docs", status: "completed", createdAt: now });
+      cache.insertToolCall({ id: "lookup", conversationId: "chat_guest", messageId: "docs", type: "find_graph_endpoint",
+        status: "completed", createdAt: now });
+      assert.equal((await store.searchIntuneChatConversations("documentation"))[0]?.title, "Devices not synced");
       script([{ kind: "docs", sources: [], final: true, answer: "Devices sync every eight hours." }]);
       await store.sendIntuneChatMessage({ content: "How often do Intune devices sync?", conversationId: "chat_guest" });
       assert.equal(cache.getConversation("chat_guest")?.tenantId, tenant.id);

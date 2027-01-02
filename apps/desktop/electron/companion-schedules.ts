@@ -1,6 +1,6 @@
+import { scheduleDueAtMs } from "../src/shared/agent-schedule.js";
 import {
   scheduleRunsInActiveOrganization,
-  type AgentSchedule,
   type AgentSummary,
   type AppState,
   type CompanionRunDueReadSchedulesResult,
@@ -8,21 +8,8 @@ import {
   type RunRecord,
 } from "@openadminos/agent-sdk";
 
-import { OrganizationBoundaryError } from "./runs.js";
+import { OrganizationBoundaryError, ScheduleUnavailableError } from "./runs.js";
 import { ranOnThisDesktop } from "./sandbox-runs.js";
-
-/** When an enabled schedule is next due; a schedule that never fired is due now. */
-export function nextRunTimeForSchedule(
-  schedule: AgentSchedule | undefined,
-  nowMs = Date.now(),
-): number {
-  if (!schedule?.enabled || schedule.lastSkipReason) return Number.POSITIVE_INFINITY;
-  const lastFired = schedule.lastScheduledRunAt
-    ? new Date(schedule.lastScheduledRunAt).getTime()
-    : 0;
-  if (lastFired <= 0) return nowMs;
-  return lastFired + schedule.intervalSeconds * 1000;
-}
 
 export function latestScheduledRunForAgent(
   runs: RunRecord[],
@@ -39,27 +26,25 @@ export function latestScheduledRunForAgent(
  * organization's or an unassigned schedule never shows a next-run time.
  */
 export function companionUpcomingSchedules(
-  state: Pick<AppState, "installedAgents" | "runs" | "activeOrganizationId">,
-  nowMs = Date.now(),
+  state: Pick<AppState, "installedAgents" | "runs" | "activeOrganizationId" | "localScheduleIds">,
 ): CompanionScheduleItem[] {
   return state.installedAgents
-    .filter(
-      (agent) =>
-        agent.schedule?.enabled === true && !agent.schedule.lastSkipReason &&
-        scheduleRunsInActiveOrganization(agent.schedule, state.activeOrganizationId),
-    )
-    .map((agent) => {
+    .flatMap((agent): CompanionScheduleItem[] => {
+      const schedule = agent.schedule;
+      const due = scheduleDueAtMs(agent);
+      if (!schedule || !Number.isFinite(due) || (state.localScheduleIds && !state.localScheduleIds.includes(agent.id)) ||
+          !scheduleRunsInActiveOrganization(schedule, state.activeOrganizationId)) return [];
       const latest = latestScheduledRunForAgent(state.runs, agent.slug);
-      return {
+      return [{
         agentSlug: agent.slug,
         agentName: agent.name,
         mode: agent.mode,
-        nextRunAt: new Date(nextRunTimeForSchedule(agent.schedule, nowMs)).toISOString(),
-        intervalSeconds: agent.schedule?.intervalSeconds ?? 3600,
+        nextRunAt: new Date(due).toISOString(),
+        ...(schedule.calendar ? { calendar: schedule.calendar } : { intervalSeconds: schedule.intervalSeconds }),
         ...(latest?.status ? { lastStatus: latest.status } : {}),
         ...(latest?.changeState ? { changeState: latest.changeState } : {}),
         route: `/agents/${agent.slug}`,
-      };
+      }];
     })
     .sort((a, b) => Date.parse(a.nextRunAt) - Date.parse(b.nextRunAt))
     .slice(0, 5);
@@ -71,7 +56,7 @@ export function companionUpcomingSchedules(
  * waits and is counted as waiting, never as an error.
  */
 export async function runDueCompanionSchedules(
-  state: Pick<AppState, "installedAgents" | "runs" | "activeOrganizationId">,
+  state: Pick<AppState, "installedAgents" | "runs" | "activeOrganizationId" | "localScheduleIds">,
   nowMs: number,
   host: { startScheduledRun(agent: AgentSummary): Promise<void> },
 ): Promise<CompanionRunDueReadSchedulesResult> {
@@ -89,7 +74,7 @@ export async function runDueCompanionSchedules(
     const inActiveOrganization = scheduleRunsInActiveOrganization(schedule, state.activeOrganizationId);
     // Only due schedules count: another organization's schedule that is
     // not due yet neither waits nor is skipped here.
-    if (nextRunTimeForSchedule(schedule, nowMs) > nowMs) {
+    if (scheduleDueAtMs(agent) > nowMs || (inActiveOrganization && state.localScheduleIds && !state.localScheduleIds.includes(agent.id))) {
       if (inActiveOrganization) result.skippedNotDue += 1;
       continue;
     }
@@ -114,6 +99,10 @@ export async function runDueCompanionSchedules(
       await host.startScheduledRun(agent);
       result.queued += 1;
     } catch (error) {
+      if (error instanceof ScheduleUnavailableError) {
+        result.skippedNotDue += 1;
+        continue;
+      }
       // The organization changed during the batch: the schedule waits for
       // its organization, as in fireDueSchedules.
       if (error instanceof OrganizationBoundaryError) {

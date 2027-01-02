@@ -11,9 +11,11 @@ The OpenAdminOS app is a published multi-tenant app registration with client ID 
 
 1. Start connecting a tenant from the Connect Microsoft 365 step on first launch, Chat's not-connected card, the organization menu, Connections, or any action that needs a tenant. They all open the same dialog.
 2. Choose **OpenAdminOS app**.
-3. Under **Services**, select at least one of Intune, Entra and Defender. From Chat's not-connected card, the service and part the question needs are already selected; from anywhere else nothing is preselected.
+3. Under **Services**, select at least one of Intune, Entra and Defender. The first-run step carries your selection into the dialog. From Chat, the service and part your question needs are already selected. Choose **Change** to adjust a summarized selection.
 4. Expand a service to review its parts, each exact Microsoft Graph scope, and why it is needed. Clear the parts your team should not read. A service checkbox shows a mixed state when only some of its parts are selected.
 5. Choose **Approve N read scopes and continue to Microsoft**. Microsoft's consent screen then lists the sign-in scopes plus the scopes of the selected parts, and nothing else.
+
+![OpenAdminOS app selected in the tenant sign-in dialog, with Intune and Entra read access summarized below](/screenshots/consent.webp "Check the app name and services. The approval button counts read scopes separately from sign-in scopes.")
 
 Services share some scopes. Intune and Entra both have a **Users and groups** part with the same three scopes, and Entra **Devices** uses `Device.Read.All`, which Intune **Devices and configuration** also requests. When the scopes of a part are already requested by another selected service, the part shows as checked and disabled with a line such as "Included with Intune", and each scope is requested once. The scope count on the button counts each scope once.
 
@@ -39,7 +41,7 @@ OpenAdminOS records only the scopes Microsoft actually returned in a token. A sc
 
 ## Revoke
 
-Disconnecting a tenant in OpenAdminOS removes its tokens and local data from this device. It does not remove the consent from the tenant. To revoke access, delete the OpenAdminOS enterprise application or remove its granted permissions in the Microsoft Entra admin center.
+Before disconnecting, [check which local records will be deleted](../trust/authentication.md#disconnecting-and-revoking). The [audit log](../trust/audit.md) stays on your device. Admin consent stays in the tenant. [Revoking access in Entra](../trust/authentication.md#revoking-the-openadminos-app) affects everyone in the tenant who uses the shared app.
 
 ## Related
 

@@ -6,7 +6,7 @@ This directory lives inside the [OpenAdminOS monorepo](https://github.com/OpenAd
 
 ## Stack
 
-- Next.js 15 (App Router)
+- Next.js 16 (App Router)
 - React 19
 - Tailwind CSS 4
 - `@t3-oss/env-nextjs` + Zod (env validation)
@@ -16,7 +16,6 @@ This directory lives inside the [OpenAdminOS monorepo](https://github.com/OpenAd
 ```sh
 cd web
 npm install
-cp .env.example .env
 npm run dev
 ```
 
@@ -24,9 +23,11 @@ The dev server runs on http://localhost:3000.
 
 ## Environment variables
 
-The static marketing pages have no required build-time environment variables.
-The optional stats routes use server-side variables documented in
-`web/src/env.js`.
+In a full checkout, the build copies `stats/agents.json` and `agents/index.json` from the repository root without credentials.
+
+For a web-only checkout, set the server-side build variable `OPENADMINOS_GITHUB_TOKEN` with read access to repository contents. The sync script fetches missing files from `OpenAdminOS/OpenAdminOS`. Set `OPENADMINOS_GITHUB_OWNER`, `OPENADMINOS_GITHUB_REPO` or `OPENADMINOS_GITHUB_BRANCH` to change the defaults. The deployed commit `VERCEL_GIT_COMMIT_SHA` takes precedence over the branch, which defaults to `main`.
+
+The script still accepts `OPENAGENTS_GITHUB_*` when the new token is absent. Migrate the token and its overrides together. The optional stats routes use the server-side variables in `src/env.js`.
 
 ## Deployment
 

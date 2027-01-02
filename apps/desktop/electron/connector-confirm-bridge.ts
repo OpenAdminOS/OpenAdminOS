@@ -60,6 +60,7 @@ export function installConnectorConfirmBridge(input: {
 export async function requestConnectorConfirmation(
   info: ConnectorInvocationInfo,
   signal?: AbortSignal,
+  resend?: { target: string },
 ): Promise<ConfirmationDecision> {
   signal?.throwIfAborted();
   if (blockedReason) return { approved: false, reason: blockedReason };
@@ -71,10 +72,11 @@ export async function requestConnectorConfirmation(
   const requestId = randomUUID();
   const config = connectorConfigLookup(info.connectorId);
   const bodyPreview = extractBodyPreview(info.args);
-  const targetLabel = resolveTargetLabel(info.connectorId, info.args, config);
+  const targetLabel = resend?.target ?? resolveTargetLabel(info.connectorId, info.args, config);
 
   const payload: PendingConnectorConfirmation = {
     requestId,
+    ...(resend ? { reportResend: true } : {}),
     runId: extractRunId(info.idempotencyKey),
     stepId: extractStepId(info.idempotencyKey),
     connectorId: info.connectorId,

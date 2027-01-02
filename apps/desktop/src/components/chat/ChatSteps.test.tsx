@@ -59,6 +59,14 @@ describe("chat steps", () => {
     expect(rows[3]).toHaveTextContent("OpenAI");
   });
 
+  it("shows signed-in Graph parameters without the public-only disclosure", () => {
+    const sent = JSON.stringify({ relativeUrl: "/users", headers: { ConsistencyLevel: "eventual" } });
+    render(<StepTimeline steps={[{ ...steps[1]!, origin: "graph", originLabel: "mcp.svc.cloud.microsoft", sent }]} />);
+    expect(screen.getByText(sent)).toBeInTheDocument();
+    expect(screen.getByText(/with your Microsoft sign-in/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing else was sent/)).toBeNull();
+  });
+
   it("wraps the sent text between words, not inside them", () => {
     render(<StepTimeline steps={[{ ...steps[1]!, sent: "How does Defender for Endpoint onboarding work for macOS, including prerequisites?" }]} />);
     const sent = screen.getByText(/including prerequisites/);

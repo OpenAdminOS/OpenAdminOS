@@ -7,6 +7,8 @@ description: "Install OpenAdminOS on a supported desktop."
 
 OpenAdminOS ships as a desktop app. The project does not publish an end-user CLI.
 
+After installing, follow [First run](first-run.md) to choose a model, connect services and review a report.
+
 ## macOS
 
 Download the signed Apple Silicon `.dmg` from the [latest GitHub release](https://github.com/OpenAdminOS/OpenAdminOS/releases/latest), drag OpenAdminOS to Applications, and launch it from Applications.
@@ -59,13 +61,10 @@ Packaged Windows and macOS builds check GitHub Releases 15 seconds after launch 
 
 ## Nightly builds
 
-Every change to `main` that touches the app is published as a nightly
-prerelease, named like `v0.7.3-nightly.20261112175700` (the next stable version
-plus the UTC build time). The Windows installer is code signed and the macOS
-builds are signed and notarized, like stable releases. The Linux packages are
-unsigned, as in stable releases: verify them against `SHA256SUMS.txt` in the
-release notes. Nightlies get less testing, so try them on a test organization
-first.
+Nightly builds get less testing, so try them on a test organization first.
+The Windows installer is code signed and the macOS builds are signed and
+notarized. The Linux packages are unsigned. Verify them against
+`SHA256SUMS.txt` in the release notes.
 
 - **Turn them on (macOS and Windows):** Settings > About > **Get nightly
   builds**. The app then updates to newer nightlies and to newer stable
@@ -85,19 +84,12 @@ first.
 - **Download one directly:** the same [nightly releases on
   GitHub](https://github.com/OpenAdminOS/OpenAdminOS/releases?q=nightly&expanded=true).
 
-Each nightly's release notes describe that build only: the pull requests and
-commits since the previous release, and the changelog entries they added. To
-see everything waiting for the next stable release, read the `[Unreleased]`
-section of [CHANGELOG.md](https://github.com/OpenAdminOS/OpenAdminOS/blob/main/CHANGELOG.md).
-Stable release notes list all changes since the previous stable release.
-
-To try a change from a nightly, read its release notes, then follow the linked
-pull request or the feature's page in these docs. Report problems on [GitHub
-issues](https://github.com/OpenAdminOS/OpenAdminOS/issues) with the nightly's
-version from Settings > About.
+For a history of changes, see the [changelog](https://github.com/OpenAdminOS/OpenAdminOS/blob/main/CHANGELOG.md).
+Report problems on [GitHub](https://github.com/OpenAdminOS/OpenAdminOS/issues)
+and include the build details from **Settings → About**.
 
 ## Requirements
 
-- A Microsoft 365 tenant where you can approve the required Graph permissions.
-- An LLM provider: a local option (Ollama, LM Studio, Lemonade, or Apple Foundation on compatible Macs) or a hosted option (OpenAI through the Codex CLI, Anthropic through the Claude Code CLI, GitHub Copilot CLI, Gemini CLI, or Azure OpenAI). See the LLM provider matrix for data-flow details.
+- For tenant checks, use a Microsoft 365 account with the required [roles](../guides/roles.md) and delegated permissions. You can [start without a tenant](first-run.md#chat-without-an-organization) for general Chat questions.
+- For questions and agents that use a model, choose an [on-device model](../features/local-models.md), [paired machines](../features/machines.md) or a [hosted provider](../trust/hosted-providers.md). The [provider matrix](../generated/reference/llm-provider-matrix.md) shows where each option processes prompts.
 - Network access to Microsoft Graph and the GitHub-hosted agent registry.

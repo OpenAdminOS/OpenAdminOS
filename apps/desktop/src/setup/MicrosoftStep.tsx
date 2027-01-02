@@ -156,6 +156,11 @@ export function MicrosoftStepScreen({ firstRun, onClose, onChooseAgent, onFinish
         <IconLogo size={21} className="text-[var(--color-text)]" />
         <span className="font-serif text-md font-medium">OpenAdminOS</span>
         <span className="ml-auto truncate text-xs text-[var(--color-text-muted)]">{organization?.name ?? "No organization"}</span>
+        {onFinishLater ? (
+          <Button size="sm" variant="ghost" className="app-region-no-drag shrink-0" onClick={onFinishLater}>
+            Finish later
+          </Button>
+        ) : null}
       </header>
       {firstRun ? <div className="px-4 pb-2"><OnboardingSteps current={1} /></div> : null}
       <main id="main-content" aria-labelledby="microsoft-step-heading" className="min-h-0 flex-1 overflow-y-auto">
@@ -260,9 +265,6 @@ export function MicrosoftStepScreen({ firstRun, onClose, onChooseAgent, onFinish
                 </div>
               </div>
             )}
-            {onFinishLater ? (
-              <Button className="mt-3" variant="ghost" onClick={onFinishLater}>Finish later</Button>
-            ) : null}
           </section>
         </div>
       </main>

@@ -411,7 +411,8 @@ export function NovaSettingsSection() {
             </div>
           }
         />
-        {effective.allowedVoiceModes.includes("local") && !blocked && <LocalSpeechSetup showModel />}
+        {effective.allowedVoiceModes.includes("local") && !blocked &&
+          <LocalSpeechSetup showModel automaticNetworkRequests={state.automaticNetworkRequestsEnabled} />}
         {showCallAssistSetting(state.novaCallAssistAvailable, effective) && <SettingRow
           id="nova-call-assist"
           control={<Switch label="Show in bubble" aria-label="Call assist" checked={effective.callAssist === true} disabled={blocked}

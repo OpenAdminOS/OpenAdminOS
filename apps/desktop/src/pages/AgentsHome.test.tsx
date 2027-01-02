@@ -13,6 +13,21 @@ function ScheduleReviewRoute() {
 }
 
 describe("Agent library recovery", () => {
+  it("shows a labeled batch menu only in Schedules and the skill tool only in Installed", async () => {
+    const user = userEvent.setup();
+    const scheduled = createMockAgent({ schedule: { enabled: true, intervalSeconds: 900, organizationId: "org-tenant-1" } });
+    const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [scheduled] }));
+    renderRoute(<Agents />, { path: "/agents", route: "/agents", bridge });
+    expect(await screen.findByRole("button", { name: "PowerShell skill" })).toHaveAttribute("data-variant", "ghost");
+    expect(screen.queryByRole("button", { name: "Schedule actions" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Schedules" }));
+    expect(screen.queryByRole("button", { name: "PowerShell skill" })).toBeNull();
+    const batch = screen.getByRole("button", { name: "Schedule actions" });
+    expect(batch).toHaveTextContent("Schedule actions");
+    await user.click(batch);
+    expect(screen.getByRole("menuitem", { name: "Run all scheduled" })).toBeVisible();
+  });
+
   it("offers Marketplace browsing when no agents are installed", async () => {
     const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [] }));
     renderWithAppState(
@@ -27,6 +42,17 @@ describe("Agent library recovery", () => {
     expect(screen.queryByText("No installed agents match")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Browse agents" }));
     expect(await screen.findByText("Agent Marketplace")).toBeVisible();
+  });
+
+  it("points an empty schedule list to installed agents, even with other filters applied", async () => {
+    const agent = createMockAgent({ name: "Inventory summary", mode: "read", scopes: [], schedule: undefined });
+    const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [agent] }));
+    renderRoute(<Agents />, { path: "/agents", route: "/agents?filter=scheduled&mode=write", bridge });
+
+    expect(await screen.findByRole("heading", { name: "No schedules enabled" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Schedule actions" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Choose an agent" }));
+    expect(await screen.findByRole("button", { name: "Run Inventory summary" })).toBeVisible();
   });
 
   it("clears search and URL filters when installed agents are hidden", async () => {
@@ -139,7 +165,7 @@ describe("Schedules banners", () => {
     });
 
     const alert = (await screen.findByText("Latest scheduled run failed: Ollama is unavailable.")).closest('[role="alert"]')!;
-    expect(within(alert as HTMLElement).getByRole("link", { name: "Open runs" })).toHaveAttribute("href", "/runs?filter=failed");
+    expect(within(alert as HTMLElement).getByRole("link", { name: "Open runs" })).toHaveAttribute("href", "/runs?status=failed&tenant=all");
     expect(screen.queryByRole("button", { name: "Review schedule" })).toBeNull();
   });
 

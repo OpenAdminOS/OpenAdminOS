@@ -11,8 +11,7 @@ export const DOCS_URL = "https://docs.openadminos.com/";
 export const ROADMAP_URL = "https://roadmap.openadminos.com/";
 export const LINKEDIN_URL = "https://www.linkedin.com/company/openadminos/";
 export const SUPPORT_EMAIL = "support@openadminos.com";
-/** Cal.com booking pages. Both calls are free and held on Microsoft Teams. */
-export const DEMO_BOOKING_URL = "https://cal.com/ugur-koc/openadminos-demo";
+/** The free agent build call is held on Microsoft Teams. */
 export const AGENT_BUILD_BOOKING_URL =
   "https://cal.com/ugur-koc/openadminos-agent-build";
 /** The company behind OpenAdminOS. The product name stays OpenAdminOS. */
@@ -91,7 +90,7 @@ export function pageMetadata({
           url: absoluteUrl(SOCIAL_IMAGE_PATH),
           width: 1200,
           height: 630,
-          alt: "OpenAdminOS social preview",
+          alt: "OpenAdminOS for IT administration",
         },
       ],
     },
@@ -123,6 +122,7 @@ export function organizationSchema() {
     "@id": `${SITE_URL}/#organization`,
     name: SITE_NAME,
     alternateName: "Open Admin OS",
+    description: "OpenAdminOS makes an open-source desktop app for IT admins to run agents with on-device models and review every proposed change.",
     legalName: LEGAL_ENTITY_NAME,
     vatID: LEGAL_ENTITY_VAT_ID,
     employee: {
@@ -132,11 +132,12 @@ export function organizationSchema() {
     },
     url: SITE_HOME_URL,
     logo: absoluteUrl("/apple-icon.png"),
-    sameAs: [GITHUB_URL, LINKEDIN_URL, DOCS_URL],
+    sameAs: [GITHUB_URL, "https://github.com/OpenAdminOS", LINKEDIN_URL, DOCS_URL],
     parentOrganization: {
       "@type": "Organization",
       name: LEGAL_ENTITY_SHORT_NAME,
       url: "https://ugurlabs.com",
+      sameAs: ["https://www.linkedin.com/company/ugurlabs/"],
     },
     address: {
       "@type": "PostalAddress",
@@ -162,6 +163,12 @@ export function websiteSchema() {
   };
 }
 
+const softwareIdentity = {
+  "@type": "SoftwareApplication",
+  "@id": `${SITE_URL}/#software`,
+  name: SITE_NAME,
+};
+
 export function softwareApplicationSchema(input?: {
   version?: string | null;
   downloadUrl?: string;
@@ -169,9 +176,7 @@ export function softwareApplicationSchema(input?: {
   availability?: string;
 }) {
   return {
-    "@type": "SoftwareApplication",
-    "@id": `${SITE_URL}/#software`,
-    name: SITE_NAME,
+    ...softwareIdentity,
     applicationCategory: "BusinessApplication",
     applicationSubCategory: "IT administration",
     operatingSystem: input?.operatingSystem ?? "Windows, macOS, Linux",
@@ -206,7 +211,7 @@ export function webPageSchema(input: {
     name: input.name,
     description: input.description,
     isPartOf: { "@id": `${SITE_URL}/#website` },
-    about: { "@id": `${SITE_URL}/#software` },
+    about: softwareIdentity,
     ...(input.dateModified ? { dateModified: input.dateModified } : {}),
     inLanguage: "en",
   };

@@ -671,15 +671,31 @@ describe("cancelling and timing out a tenant check", () => {
     }
   });
 
-  it("a license fetch that does not answer before the deadline keeps the new grants and saves a timeout warning", async () => {
+  it("a license fetch that does not answer before the deadline keeps the new grants and saves a timeout warning", async (t) => {
     const seen: AbortSignal[] = [];
-    const fixture = await makeFixture({ tenants: [OWN], signIns: [CONNECTED], respond: hangingFetch(seen), deadlineMs: 80 });
+    let started!: () => void;
+    const fetching = new Promise<void>((resolve) => { started = resolve; });
+    const fixture = await makeFixture({
+      tenants: [OWN], signIns: [CONNECTED], deadlineMs: 80,
+      respond: (url, init) => {
+        started();
+        return hangingFetch(seen)(url, init);
+      },
+    });
     try {
-      await assert.rejects(fixture.store.refreshTenantGrants(OWN.id), {
-        name: "TenantCheckTimeoutError",
-        message:
-          "Permissions were updated. The license check did not finish within 1 second; the Entra tier and licenses are as they were. Retry license check to update them.",
-      });
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const pending = fixture.store.refreshTenantGrants(OWN.id);
+      try {
+        await Promise.race([fetching, pending.then(() => assert.fail("Check completed before the license request"))]);
+        t.mock.timers.tick(80);
+        await assert.rejects(pending, {
+          name: "TenantCheckTimeoutError",
+          message:
+            "Permissions were updated. The license check did not finish within 1 second; the Entra tier and licenses are as they were. Retry license check to update them.",
+        });
+      } finally {
+        t.mock.timers.reset();
+      }
       const warning = await waitFor(async () => (await fixture.tenant())?.tierProbeWarning);
       assert.equal(warning.reason, "timeout");
       assert.equal(warning.message, "The license check did not finish within 1 second.");

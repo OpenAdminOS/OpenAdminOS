@@ -1,5 +1,7 @@
 import { resolveIntuneAccess } from "./rbac-access.js";
 import { CHAT_TABLE_ROW_CAP, COUNT_CACHED_LIST_CAP, chatCacheTable, cacheListLimitNotice, chatTableNote, describeCacheFilters, compactValue, listedCacheRow } from "./cache-table.js";
+import { adminParams, isMicrosoftAdminTool, type MicrosoftAdminContext } from "../mcp/microsoft-admin.js";
+import { MICROSOFT_ADMIN_TOOLS } from "../mcp/catalog.js";
 import { isSophosReadTool, SOPHOS_READ_TOOLS, type SophosReadTool } from "../sophos/reads.js";
 import { formatCacheRefreshTime, type ChatDateTimeLocale } from "../../src/shared/chat-date-time.js";
 import type { WebSearch, WebSearchResult } from "./web-search.js";
@@ -22,7 +24,7 @@ import type {
 } from "@openadminos/agent-sdk";
 
 import { GRAPH_CACHE_LOG_WINDOW_DAYS, graphAccessDenialFromError, graphAccessDenialText, isGraphCacheLogResource, missingServiceCopy, omittedSnapshotsCopy } from "@openadminos/agent-sdk";
-import { fenceTenantData, HostedRedactionResidueError, reasoningWithoutAnswerInChain } from "@openadminos/runtime";
+import { fenceTenantData, HostedRedactionResidueError, IncompleteModelReplyError, reasoningWithoutAnswerInChain } from "@openadminos/runtime";
 
 import { lookupEndpoint, searchEndpoints } from "../graph-catalog.js";
 import { mcpHost, type McpCatalogEntry, type McpItemIdForm, type McpItemIdRule, type McpResultFormat, type McpResultShape } from "../mcp/catalog.js";
@@ -229,6 +231,7 @@ export const MCP_ARGS_LIMIT = 2_000;
  */
 const TENANT_RESULT_TOOLS = new Set<string>([
   "list_cached_resources", "query_cache", "count_cached", "graph_get", "refresh_resource", "query_drift", "resolve_intune_access",
+  ...MICROSOFT_ADMIN_TOOLS,
   ...Object.keys(SOPHOS_READ_TOOLS),
   ...SPLASHTOP_READ_TOOLS.map((tool) => tool.name),
 ]);
@@ -634,17 +637,16 @@ export const MCP_TOOL_RULES = [
 
 /**
  * The server name and host come from the code catalog and the install
- * record. Only the description and schema come from the server, and they
- * are fenced as third-party content.
+ * record. The answering model picks by name and fenced description. Only
+ * the separate query writer needs the selected tool's parameter schema.
  */
 export function mcpToolDefinitionsForPrompt(tools: readonly McpChatTool[]): string {
   return tools.flatMap((tool) => {
-    const params = cleanMcpSchema(tool.inputSchema);
     // A schema that cannot be passed on is never offered; the Marketplace shows why.
-    if (!params) return [];
+    if (!cleanMcpSchema(tool.inputSchema)) return [];
     return [[
-      `- ${tool.name}: ${tool.serverName} (sends params to ${tool.host}). Description and params schema from the server:`,
-      `  ${fenceTenantData({ description: cleanMcpDescription(tool.description), params }, `third-party:${tool.host}:tool`)}`,
+      `- ${tool.name}: ${tool.serverName} (sends params to ${tool.host}). Description from the server:`,
+      `  ${fenceTenantData({ description: cleanMcpDescription(tool.description) }, `third-party:${tool.host}:tool`)}`,
     ].join("\n")];
   }).join("\n");
 }
@@ -654,6 +656,7 @@ export function tenantDataSourceForTool(tool: IntuneChatInvestigationToolName, p
   if (tool === "graph_get" && typeof values.path === "string") return `graph:${values.path}`;
   if (isPortalChatToolName(tool)) return "third-party:managed-portal";
   if (isDesktopChatToolName(tool)) return `third-party:${desktopChatToolPlatform(tool)}-desktop`;
+  if (isMicrosoftAdminTool(tool)) return `graph:${tool}`;
   if (isSophosReadTool(tool)) return `sophos:${tool}`;
   if (isSplashtopReadTool(tool)) return `splashtop:${tool}`;
   if ((tool === "query_cache" || tool === "count_cached") && typeof values.resource === "string") return `cache:${values.resource}`;
@@ -733,6 +736,8 @@ export interface IntuneChatToolContext {
   noteCacheList?: () => void;
   noteTableOmission?: (note: string) => void;
   attachTable?: (table: import("@openadminos/agent-sdk").ChatDataTable) => boolean | void;
+  microsoftAdmin?: MicrosoftAdminContext;
+  onAdminSend?: (params: Record<string, unknown>) => void;
   sophos?: SophosChatContext;
   portal?: PortalChatContext;
   desktop?: DesktopChatContext;
@@ -990,6 +995,7 @@ export async function executeIntuneChatTool(
       const { text: _text, ...fields } = params as Record<string, unknown>;
       return fields;
     }
+    if (isMicrosoftAdminTool(tool)) return written.args ?? null;
     return isMcpChatToolName(tool) ? written.args ?? {} : params ?? {};
   };
   try {
@@ -1102,9 +1108,8 @@ export async function executeIntuneChatTool(
     };
     return { result, trace };
   } catch (caught) {
-    // Not a tool result: a model that reasoned without answering fails the
-    // Chat message with that cause instead of handing the loop a fallback.
-    if (caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught)) throw caught;
+    // A failed model reply must end this turn, including a failed query writer.
+    if (caught instanceof HostedRedactionResidueError || caught instanceof IncompleteModelReplyError || reasoningWithoutAnswerInChain(caught)) throw caught;
     const completedAtMs = Date.now();
     const message = caught instanceof Error ? caught.message : String(caught);
     const trace: IntuneChatToolTraceEntry = {
@@ -1149,6 +1154,23 @@ function executeToolUnchecked(
       throw new Error(`${desktopChatToolMcpName(tool)} desktop control is unavailable. Check the Marketplace install and IT policy, then ask again.`);
     }
     return ctx.desktop.call(tool, params, ctx.signal, ctx.onDesktopWaiting, isDesktopCaptureTool(tool) ? ctx.onDesktopImage : undefined);
+  }
+  if (isMicrosoftAdminTool(tool)) {
+    if (!ctx.microsoftAdmin?.tools.includes(tool)) throw new Error("Connect Microsoft MCP Server for IT Admins in Marketplace.");
+    const args = adminParams(tool, params);
+    return ctx.microsoftAdmin.call(tool, args, ctx.signal, () => {
+      written.args = args;
+      ctx.onAdminSend?.(args);
+    }).then(({ text, truncated, structured }) => {
+      // Index the complete response, but only the host's capped text reaches the model.
+      if (structured) {
+        if (ctx.tenantObservations) collectTenantValues(structured, ctx.tenantObservations);
+        if (ctx.mcp) collectTenantValues(structured, ctx.mcp.tenantValues);
+      }
+      let content: unknown = text;
+      try { content = JSON.parse(text); } catch { /* Plain text or a shortened JSON response. */ }
+      return { content, truncated, ...(truncated ? { notice: "Microsoft response shortened. Request fewer fields or rows." } : {}) };
+    });
   }
   if (isMcpChatToolName(tool)) return executeMcpTool(ctx, tool, mcpHooks, written);
   if (isSophosReadTool(tool)) {
@@ -1336,8 +1358,7 @@ async function executeMcpTool(ctx: IntuneChatToolContext, tool: McpChatToolName,
     proposed = await hooks.writeQuery(entry);
   } catch (caught) {
     ctx.signal?.throwIfAborted();
-    // A model that reasoned without answering fails the Chat message with that cause.
-    if (caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught)) throw caught;
+    if (caught instanceof HostedRedactionResidueError || caught instanceof IncompleteModelReplyError || reasoningWithoutAnswerInChain(caught)) throw caught;
     throw new Error(`the ${entry.serverName} query could not be written: ${caught instanceof Error ? caught.message : String(caught)}. Nothing was sent to ${entry.host}.`);
   }
   const validated = validateMcpArgs(entry, proposed);
@@ -2129,11 +2150,14 @@ function enforcePayloadCap(value: Record<string, unknown>): Record<string, unkno
       if (JSON.stringify(next).length <= GRAPH_GET_PAYLOAD_BYTE_CAP) return next;
     }
   }
-  const serialized = JSON.stringify(next);
+  // Even a single record is too large. A partial JSON preview can bypass
+  // field-level redaction, so retain only the source and coverage details.
+  const { rows, value: _value, ...metadata } = next;
   return {
-    ...next,
-    rows: undefined,
-    valuePreview: serialized.slice(0, GRAPH_GET_PAYLOAD_BYTE_CAP),
+    ...metadata,
+    ...(Array.isArray(rows) ? { rows: [] } : {}),
+    returnedRows: 0,
+    notice: "A Graph record was too large to include. Request fewer fields with $select.",
     truncated: true,
     payloadTruncated: true,
   };
@@ -2157,6 +2181,7 @@ function summarizeToolResult(
     if (record.empty === true) return `${answered} · no results`;
     return `${answered} · ${length.toLocaleString()} characters${record.truncated ? " · shortened" : ""}`;
   }
+  if (isMicrosoftAdminTool(tool)) return record.truncated ? "Microsoft response shortened." : "Microsoft returned a result.";
   if (isSophosReadTool(tool) || isSplashtopReadTool(tool)) {
     const service = isSophosReadTool(tool) ? "Sophos Central" : "Splashtop";
     const records = Array.isArray(record.records) ? record.records.length : 0;
@@ -2199,6 +2224,7 @@ function summarizeToolResult(
     return `${candidates.length} candidate endpoints · ${usable} within consent`;
   }
   if (tool === "graph_get") {
+    if (record.payloadTruncated && record.returnedRows === 0) return String(record.notice);
     if (typeof record.rowCountInPage === "number") {
       return `${Number(record.returnedRows ?? 0).toLocaleString()} of ${record.rowCountInPage.toLocaleString()} live rows returned${record.truncated ? " · truncated" : ""}`;
     }
@@ -2225,6 +2251,7 @@ export function summarizeToolCallForProgress(
   if (isDesktopChatToolName(tool)) return `Using ${desktopChatToolMcpName(tool)} on this device.`;
   if (isMcpChatToolName(tool)) return mcp ? `Asking ${mcp.serverName} at ${mcp.host}: ${mcp.tool}.` : `Calling ${tool}.`;
   if (tool === "web_search") return "Researching public sources with OpenAI.";
+  if (isMicrosoftAdminTool(tool)) return "Reading Microsoft Graph through Microsoft MCP Server for IT Admins.";
   if (isSophosReadTool(tool)) return "Reading Sophos Central.";
   if (isSplashtopReadTool(tool)) return `Reading Splashtop: ${tool.replace(/^splashtop_/, "").replace(/_/g, " ")}.`;
   if (tool === "list_cached_resources") return "Inspecting cache inventory.";

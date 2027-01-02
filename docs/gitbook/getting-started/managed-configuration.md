@@ -71,7 +71,7 @@ The JSON Schema is in the repository at [`schemas/policy.schema.json`](https://g
 | `allowedProviders` | List of provider ids | Only these providers are offered or selectable: in the first-run scan, Chat, Settings and the Run with menu. Any other provider is refused in the main process. |
 | `defaultProvider` | Provider id | The provider to use. Must be in `allowedProviders` when both are set. |
 | `defaultModel` | Model name | The model of `defaultProvider`, as the provider names it (for example `llama3.1:8b` in Ollama). Requires `defaultProvider`. |
-| `allowedPublicReferences` | List of public reference ids | Only these public references are shown in the Marketplace and used by Chat. An empty list `[]` allows none. Any other one is refused before anything is sent. |
+| `allowedPublicReferences` | List of remote MCP ids | Only these remote MCP entries are shown in the Marketplace and used by Chat. An empty list `[]` allows none. Any other one is refused before anything is sent. |
 | `appRegistration` | Object with `clientId`, optional `tenantId` and `label` | Your own Entra app registration, added to the saved registrations. `tenantId` is the Directory (tenant) ID or a verified domain, required for a single-tenant app. See [Own app registration](own-app-registration.md) for how to create it. |
 | `skipFirstRunScan` | `true` or `false` | With `true` and a `defaultProvider`, a fresh install checks only that provider at launch. When it is ready, the first-run model scan is skipped and the first run opens at Connect Microsoft 365, then Chat with the policy's model. When it is not ready, the scan runs as usual. |
 | `automaticNetworkRequests` | `"on"` or `"off"` | Controls background app update checks, automatic agent registry refreshes, automatic documentation index and embedding model downloads, llama.cpp downloads for pooled inference, and install-count pings. Manual update checks, registry refreshes and documentation index installation remain available. Schedules, tenant cache refreshes, connector deliveries and model checks you set up still run. |
@@ -85,9 +85,11 @@ The JSON Schema is in the repository at [`schemas/policy.schema.json`](https://g
 | `lock` | List of setting keys | The settings the admin cannot change in the app. Without `lock`, every setting the file sets is locked. With `"lock": []`, the file only sets defaults. |
 | `$schema` | Link | Optional. For editors. |
 
-Provider ids: `ollama`, `apple-foundation` (Apple Intelligence), `lm-studio`, `lemonade`, `anthropic` (Claude Code), `openai` (Codex), `copilot` (GitHub Copilot CLI), `gemini` (Gemini CLI), `azure-openai`.
+Provider ids: `ollama`, `apple-foundation` (Apple Intelligence), `windows-ai` (Windows AI, model `windows-language-model`), `lm-studio`, `lemonade`, `anthropic` (Claude Code), `openai` (Codex), `copilot` (GitHub Copilot CLI), `gemini` (Gemini CLI), `azure-openai`.
 
 Public reference ids: `microsoft-learn`, `kql-search`, `intuneautomation`, `release-communications`, `windowsforum`, `splashtop-kb` (Splashtop Docs, the Help Center search), `splashtop-packr-kb` (Splashtop Agentic Packr Docs), `endoflife-ai`.
+
+The same `allowedPublicReferences` list controls `microsoft-it-admins`, the [Microsoft MCP Server for IT Admins](../features/marketplace.md#microsoft-mcp-server-for-it-admins). It reads tenant data. Allowing the listing still requires the admin to connect each organization and grant Microsoft consent.
 
 ### Locked and unlocked settings
 
@@ -99,11 +101,11 @@ Public reference ids: `microsoft-learn`, `kql-search`, `intuneautomation`, `rele
 
 `allowedProviders`, `allowedPublicReferences`, `novaVoiceModes`, `novaMemory` and every `false` in `novaCapabilities` are always enforced, locked or not. The first-run scan checks only allowed providers, and with a `defaultProvider` it keeps that provider selected.
 
-Including `ollama` in `allowedProviders` also allows Ollama Cloud models and aliases listed by a signed-in Ollama. Each Chat send to one requires the usual hosted confirmation. When no model is pinned, OpenAdminOS prefers an installed local model.
+Including `ollama` in `allowedProviders` also allows Ollama Cloud models and aliases listed by a signed-in Ollama. Chat applies the usual [hosted consent rules](../trust/hosted-providers.md#review-a-hosted-send) to these models. When no model is pinned, OpenAdminOS prefers an installed local model.
 
 To keep Ollama and exclude its cloud models, set `defaultProvider` to `ollama` and lock `defaultModel` to an installed model that runs on the device. Include `defaultModel` in `lock` if you set that list. The lock pins the model name, so keep that name backed by a local model. To exclude Ollama entirely, leave `ollama` out of `allowedProviders`.
 
-Leave `machines` out of `allowedProviders` to block inference on paired machines. Set `allowMachineSharing` to `false` to block this device from serving as a worker.
+Leave `machines` out of `allowedProviders` to block inference on [paired machines](../features/machines.md). Set `allowMachineSharing` to `false` to block this device from serving as a worker.
 
 ### Privacy
 
@@ -226,8 +228,9 @@ Write the file to `/etc/openadminos/policy.json` with your configuration managem
 
 Open OpenAdminOS on a target device, then Settings, **Providers**. The **IT policy** panel lists the files it read (**Read** or **Not present**), each setting with **Locked** or **Default, can be changed** and the file it came from, and any problem with its line.
 
-
 ### Redaction for model requests
+
+See [Model request redaction](../trust/redaction.md) for the controls in Privacy and how to inspect a Chat request.
 
 Use the `redaction` object to control which values leave the device in hosted
 text requests. A managed switch replaces the matching choice under Settings >
@@ -256,6 +259,18 @@ precedence over the user file for the whole redaction object.
 The categories are `users`, `devices`, `groups`, `apps`, `policies`,
 `scripts`, `certificates`, `organization`, `network`, `hardwareIds`,
 `objectIds`, and `posture`. All default to on except `posture`. The app
-always removes recognized secrets from hosted text requests. Names typed
-in free text may be sent if they are missing from the cache and match no
-pattern.
+always removes recognized secrets from hosted text requests.
+
+With `users` on, the app also looks for uncached full names in text on the
+device. For example, “Check Nora O'Connell’s access” can become “Check
+USER_1’s access” before a request leaves the device. The app restores the
+name in the answer locally. This check uses capitalization and surrounding
+words. It can mistake a label for a person or miss a name, especially a
+single name, a lowercase name or one written in a script without case.
+
+Turn on `posture` to withhold individual registration fields such as
+`isMfaRegistered` and `isMfaCapable`, passwordless capability, self-service
+password reset flags and registered, enabled, targeted, ready, active or
+preferred authentication methods.
+The model cannot use withheld values. Counts and descriptions in ordinary
+text can still reveal someone’s status.

@@ -13,13 +13,12 @@ Builds a capped disable plan for enabled guest accounts with stale sign-in activ
 | Field | Value |
 | --- | --- |
 | Agent ID | `stale-guest-cleanup` |
-| Version | `1.1.0` |
+| Agent version | `1.1.0` |
 | Mode | `write` |
 | Tier | `agent` |
 | Category | `policies` |
 | Required Entra tier | `p1` |
 | Preferred model | `llama3.1:8b` |
-| Minimum app version | `0.1.0` |
 | Author | OpenAdminOS · verified |
 | Last changed | 2026-11-04 · `6b31f810` |
 

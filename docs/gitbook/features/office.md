@@ -30,11 +30,13 @@ Name, responsibility, color, and avatar describe the teammate. **Standing instru
 control evidence review and teammate answers. They cannot grant tools or bypass approval.
 You can arrange up to eight installed workflows in each work order.
 
-A local provider keeps model processing on your device. Saving a hosted assignment
+A model can run on this device or on [paired machines](machines.md). Saving a hosted assignment
 requires consent to send its tenant context, handed-over evidence, planning requests,
 and questions to the selected provider. Existing connector delivery rules still apply.
 
 ## Review the briefing
+
+![Agent Team office with three teammates and Review inbox above the room](/app/agent-team-light.webp "Review inbox collects findings and decisions across teammates.")
 
 The compact summary above the office shows attention and running assignments. Choose
 **Review inbox** to see approvals, open findings, operational problems, and completed

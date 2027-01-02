@@ -1,20 +1,20 @@
 # OpenAdminOS
 
-OpenAdminOS is an open-source, local-first desktop platform for IT administrators
-to run agent workflows against the services they manage. It is not tied to one
-vendor. Microsoft 365, Intune, and Entra are supported today; ServiceNow, Jira,
-Google Workspace, Salesforce, and a generic webhook are planned.
+OpenAdminOS is a free, open-source, local-first desktop app for IT admins.
+It runs on Windows, macOS, and Linux. Registry agents use Microsoft Graph
+to work with Intune, Entra, and Defender. Chat also connects to Splashtop
+through its Open API. Changes require approval.
 
 Primary website: https://www.openadminos.com/
 Source code: https://github.com/OpenAdminOS/OpenAdminOS
 Documentation: https://docs.openadminos.com/
+Documentation index: https://docs.openadminos.com/llms.txt
 License: MIT
 
 ## Key pages
 
 - Homepage: https://www.openadminos.com/
 - Download: https://www.openadminos.com/download
-- Examples gallery: https://www.openadminos.com/examples
 - Agent registry: https://www.openadminos.com/registry
 - Trust model: https://www.openadminos.com/trust-model
 - Blog: https://www.openadminos.com/blog
@@ -23,6 +23,15 @@ License: MIT
 - Privacy policy: https://www.openadminos.com/privacy
 - Terms of use: https://www.openadminos.com/terms
 - Legal notice: https://www.openadminos.com/legal-notice
+- Benchmarks: https://www.openadminos.com/benchmarks
+- Book an agent build call: https://www.openadminos.com/book
+
+## Comparisons
+
+- Compare IT admin tools: https://www.openadminos.com/compare
+- Microsoft MCP Server for IT Admins: https://www.openadminos.com/compare/microsoft-mcp-server-for-it-admins
+- Security Copilot agents in Intune, including retired agents: https://www.openadminos.com/compare/security-copilot-agents-intune
+- Lokka alternatives: https://www.openadminos.com/compare/lokka-alternatives
 
 ## Blog posts
 
@@ -34,7 +43,8 @@ License: MIT
 - How to build your own Microsoft 365 admin agent: https://www.openadminos.com/blog/how-to-build-your-own-microsoft-365-admin-agent
 - How to find inactive, stale and orphaned devices in Intune: https://www.openadminos.com/blog/find-inactive-stale-orphaned-devices-intune
 - How to summarize Defender alerts and incidents in read-only Chat: https://www.openadminos.com/blog/summarize-defender-alerts-incidents-read-only
-- How to explain failed Entra sign-ins and Conditional Access results with an AI agent: https://www.openadminos.com/blog/explain-failed-entra-sign-ins-conditional-access
+- Entra sign-in error codes explained: failed sign-ins and Conditional Access results: https://www.openadminos.com/blog/explain-failed-entra-sign-ins-conditional-access
+- Entra sign-in errors 70046, 70043 and 50078: https://www.openadminos.com/blog/entra-error-70046-70043-50078-session-expired
 - How to review Conditional Access policies for coverage gaps and broad exclusions with an AI agent: https://www.openadminos.com/blog/review-conditional-access-policies-coverage-gaps-exclusions
 - Does an AI agent for Intune send your tenant data to the cloud?: https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud
 - How to use a local LLM such as Ollama with Microsoft Graph: https://www.openadminos.com/blog/use-local-llm-ollama-with-microsoft-graph
@@ -42,15 +52,41 @@ License: MIT
 - How to ask questions about your Intune and Entra tenant in plain language, without writing Graph queries: https://www.openadminos.com/blog/ask-intune-entra-questions-plain-language-without-graph-queries
 - How to give an AI agent read-only access to your tenant and keep write access separate: https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate
 - Does an AI admin app need a client secret or application permissions in your tenant?: https://www.openadminos.com/blog/does-ai-admin-app-need-client-secret-or-application-permissions
+- How to fix admin consent errors when you connect an AI app to Microsoft Graph: https://www.openadminos.com/blog/fix-admin-consent-errors-ai-app-microsoft-graph
+- Build your own Intune agent, connect an MCP client or install a desktop app?: https://www.openadminos.com/blog/build-your-own-intune-agent-vs-mcp-client-vs-desktop-app
 - How do I make an AI agent show a diff and ask for confirmation before it changes my tenant?: https://www.openadminos.com/blog/make-ai-agent-show-diff-and-confirm-before-changing-tenant
+- Microsoft MCP Server for IT Admins vs Lokka vs OpenAdminOS: https://www.openadminos.com/blog/microsoft-mcp-server-for-it-admins-vs-lokka-vs-openadminos
+- How to set up Microsoft MCP Server for IT Admins and fix sign-in errors: https://www.openadminos.com/blog/set-up-microsoft-mcp-server-for-it-admins
+- What licenses do AI agents for Intune and Entra need?: https://www.openadminos.com/blog/licenses-for-ai-agents-in-intune-and-entra
+- How to run an Intune AI agent on a schedule: https://www.openadminos.com/blog/run-intune-ai-agent-on-a-schedule
 
 ## Product facts
 
-- OpenAdminOS is a desktop app, not a web SaaS control plane.
-- Local LLM providers keep tenant data, prompts, and run results on the admin's
-  machine.
-- Hosted providers are optional and are labeled before tenant context is sent.
-- Write agents always pause for diff confirmation.
-- Destructive operations require typed confirmation.
-- Agents declare Microsoft Graph scopes, read/write mode, model requirements,
-  and connector egress in their manifests.
+- Microsoft 365 uses delegated permissions and no application permissions.
+  No client secret is needed.
+  Sign-in and Microsoft Graph calls still go to Microsoft.
+- Microsoft Teams, Slack, Discord, Outlook, WhatsApp Web, and Signal send
+  run reports. These outbound connectors do not read messages or inboxes.
+- ServiceNow, Jira, Salesforce, a generic webhook, Exchange, SharePoint,
+  Teams as a service, and Jamf Pro are planned with no dates. Google Workspace
+  is proposed. None of these services are available yet.
+- On-device options include Ollama, LM Studio, Lemonade, and Apple Foundation
+  Models on compatible Macs. With a model that runs on the device, tenant
+  data and prompts are processed there. Public references you enable can
+  receive words from a question. Delivery rules or connector steps you
+  configure can send run reports.
+- Hosted options include OpenAI through Codex CLI, Anthropic through Claude
+  Code CLI, GitHub Copilot CLI, and Google Gemini CLI. They use your existing
+  vendor sign-in. OpenAdminOS stores no API key for these CLIs. For Azure
+  OpenAI, you use your own deployment and OpenAdminOS stores one encrypted
+  key locally. The app identifies the destination before sending prompts.
+- The registry index lists 19 agent and dashboard manifests. There are 16
+  read entries and 3 write agents (offboarding-agent, stale-guest-cleanup,
+  intune-rbac-hardener). Two entries work inside Agent Team
+  (team-evidence-review and team-script-draft).
+- Most agents use YAML alone. Three also ship script files
+  (intune-device-posture-auditor, intune-rbac-auditor, intune-rbac-hardener).
+  Agent catalog: https://docs.openadminos.com/agents/agent-catalog
+- Agents declare Graph scopes, read/write mode, model requirements, and
+  connector egress in their manifests. Write agents always pause for diff
+  confirmation. Destructive operations require a typed phrase.

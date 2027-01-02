@@ -1,3 +1,5 @@
+import { afterScheduledAttempt, sameSlot, scheduleDueAtMs } from "../src/shared/agent-schedule.js";
+import { ONE_TIME_SCHEDULE_CONSUMED } from "./scheduler-registration.js";
 import { DeviceControlRefusal } from "./device-control/refusal.js";
 import type { PortalRuns, WriteDecision, WriteOutcome } from "./device-control/write-gate.js";
 import type { RedactionScope } from "./hosted-redaction.js";
@@ -39,6 +41,7 @@ import {
   resolveRunModel,
   settingValues,
   runInitiator,
+  type AgentSchedule,
   type AgentSummary,
   type GraphAccessDenial,
   type RunFailureReason,
@@ -65,6 +68,7 @@ import {
 } from "./agent-draft-helpers.js";
 import { requestConnectorConfirmation } from "./connector-confirm-bridge.js";
 import { graphCacheResourcesForWrite } from "./intune-chat/planner.js";
+import { assertGuestConnection, initialGuestVerification, verifyGuestDisables } from "./guest-verification.js";
 import { assertRoleUndo, checkedTenant, freshServerAccess, hardenerPlanningGraph, isServerRolePilot, rolePreflight, verifyRole, withRoleReceipt } from "./rbac-verification.js";
 import { ownsChatHistory, sameChatAccount } from "./intune-chat/run-links.js";
 import { hasReviewableWriteOutcome } from "../src/shared/chat-runs.js";
@@ -138,6 +142,11 @@ export const PLAN_NO_ORGANIZATION_COPY =
  */
 export class OrganizationBoundaryError extends Error {
   override readonly name = "OrganizationBoundaryError";
+}
+
+/** Another scheduler, an edit or a move won the slot before admission. */
+export class ScheduleUnavailableError extends Error {
+  override readonly name = "ScheduleUnavailableError";
 }
 
 /**
@@ -395,6 +404,7 @@ export interface SplashtopRunClient {
 }
 
 export interface RunServiceHost {
+  scheduleIsLocal?(agent: AgentSummary): boolean;
   /**
    * False once a disconnect of this tenant began, and for work of an
    * older generation of it (see tenant-lifecycle.ts).
@@ -421,7 +431,7 @@ export interface RunServiceHost {
   ): provider is ProviderSummary & { status: "connected" | "available" };
   validateOfficeApproval?(run: RunRecord): Promise<void>;
   checkChatRunSession?(tenant: TenantRecord): Promise<void>;
-  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }, redaction?: RedactionScope, localOnly?: boolean): Promise<RunLlmApi>;
+  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }, redaction?: RedactionScope, localOnly?: boolean, onDispatch?: () => void): Promise<RunLlmApi>;
   /** Where a provider is reached now (address, or Azure resource and deployment) and its fingerprint, from one read. */
   providerTarget?(providerId: ProviderId): Promise<{ endpoint: string | undefined; destination: string }>;
   buildGraph(
@@ -441,7 +451,7 @@ export interface RunServiceHost {
   }>;
   readConnectorConfigs(): Promise<Record<string, Record<string, unknown>>>;
   connectorSecretsFor(connectorId: string): SecretAccessor;
-  selfTrainingPromptOverlay(tenantId: string, agentSlug: string): string | undefined;
+  selfTrainingPromptOverlay(tenantId: string, agentSlug: string): { text: string; recordDispatch: () => void } | undefined;
   recordLearningEventSafely(input: {
     tenantId?: string;
     agentSlug?: string;
@@ -461,10 +471,23 @@ export interface RunServiceHost {
   /** The validation error of the agent's manifest on disk, if it is invalid. */
   agentManifestError?(agent: AgentSummary): string | undefined;
   emitStateChanged(reason: string, runId?: string): void;
-  enqueueRunDeliveries(run: RunRecord): Promise<void>;
+  enqueueRunDeliveries(run: RunRecord, state: RunPersistedState): Promise<void>;
   processPendingRunDeliveries(): Promise<void>;
   readonly appVersion: string;
   readonly intelligenceStore: IntelligenceSqliteStore | undefined;
+}
+
+export function assessmentBinding(agent: AgentSummary, tenant?: TenantRecord, options?: StartRunOptions) {
+  const assessmentKey = createHash("sha256").update(JSON.stringify({ schema: 1,
+    slug: agent.slug, version: agent.version, manifest: agent.provenance?.skillSha256 ?? agent.provenance?.manifestSha256,
+    settings: agent.settings, personaId: options?.office?.personaId, officeAssessment: options?.officeContext?.assessmentKey })).digest("hex");
+  return {
+    assessmentKey,
+    ...(tenant?.homeAccountId ? { briefSource: {
+      homeAccountId: tenant.homeAccountId, connectionId: tenant.connectionId,
+      clientId: tenant.appRegistration?.clientId, mode: agent.mode,
+    } } : {}),
+  };
 }
 
 export class RunService {
@@ -680,7 +703,7 @@ export class RunService {
   async startRun(
     agentSlug: string,
     options: StartRunOptions = {},
-    boundary: { activeOrganizationOnly?: boolean } = {},
+    boundary: { activeOrganizationOnly?: boolean; dueSchedule?: AgentSchedule } = {},
   ): Promise<RunRecord> {
     const queued = await this.host.serialize(async () => {
       const persisted = await this.host.read();
@@ -805,7 +828,21 @@ export class RunService {
         if (!active || agent.schedule.organizationId !== active.id) {
           throw new OrganizationBoundaryError(SCHEDULE_OTHER_ORGANIZATION_COPY);
         }
+        // The timer, menu bar and Agents batch can all observe the same
+        // due slot. Recheck under the queue lock before any provider work.
+        if (this.host.scheduleIsLocal?.(agent) === false)
+          throw new ScheduleUnavailableError("This schedule is moving or runs elsewhere. Check Where it runs in Agents.");
+        if (boundary.dueSchedule && !sameSlot(agent.schedule, boundary.dueSchedule))
+          throw new ScheduleUnavailableError("The schedule changed. Check its next run in Agents.");
         if (!agent.schedule.enabled) throw new Error("This schedule is off. Enable automatic runs on the agent page.");
+        if (agent.schedule.calendar && agent.mode !== "read")
+          throw new ScheduleUnavailableError("Calendar schedules require a read-only agent. Prepare changes manually.");
+        if (agent.schedule.lastSkipReason) throw new Error(agent.schedule.lastSkipReason);
+        if ((agent.schedule.calendar || boundary.dueSchedule) && scheduleDueAtMs(agent) > Date.now())
+          throw new ScheduleUnavailableError("This schedule is not due. Check its next run in Agents.");
+        if ((agent.schedule.calendar || boundary.dueSchedule) && persisted.runs.some(run => run.agentSlug === agentSlug &&
+          (run.status === "queued" || run.status === "running" || run.status === "awaiting-confirmation")))
+          throw new ScheduleUnavailableError("This agent already has an active run. Review it in Runs.");
       }
       if (options.dryRun && (options.office || options.officeContext)) {
         throw new Error("Dry runs are available from the agent page or Chat. Run this assignment from Agent Team normally.");
@@ -865,7 +902,6 @@ export class RunService {
       let scheduledBinding: RunRecord["providerEndpointBinding"];
       if (agentSchedule && agent.schedule?.enabled) {
         const schedule = agent.schedule;
-        if (schedule.lastSkipReason) throw new Error(schedule.lastSkipReason);
 
         const current = scheduleModelDestination(persisted, agent, providers);
         const target = await this.host.providerTarget?.(current.providerId);
@@ -888,6 +924,7 @@ export class RunService {
           this.assertTenantOpen(persisted.activeTenantId);
           const now = new Date().toISOString();
           const skippedRun: RunRecord = {
+            ...assessmentBinding(agent, persisted.tenants.find(t => t.id === persisted.activeTenantId)),
             id: `run_${randomUUID()}`,
             agentSlug,
             tenantId: persisted.activeTenantId,
@@ -1116,6 +1153,7 @@ export class RunService {
         agent = { ...agent, settings: { ...defaults, ...agent.settings } };
       }
       const queuedRun = createQueuedRun({ agent, providerId, model, dryRun: options.dryRun });
+      Object.assign(queuedRun, assessmentBinding(agent, runTenant, options));
       if (modelProvider) {
         queuedRun.modelLocation = {
           name: modelProvider.name,
@@ -1181,9 +1219,6 @@ export class RunService {
       if (skill || options.dryRun || options.runForRealOfRunId || undoOfRunId) queuedRun.inputSettings = structuredClone(agent.settings ?? {});
       if (undoOfRunId) queuedRun.undoOfRunId = undoOfRunId;
       if (options.runForRealOfRunId) queuedRun.runForRealOfRunId = options.runForRealOfRunId;
-      queuedRun.assessmentKey = createHash("sha256").update(JSON.stringify({ schema: 1,
-        slug: agent.slug, version: agent.version, manifest: agent.provenance?.skillSha256 ?? agent.provenance?.manifestSha256,
-        settings: agent.settings, personaId: options.office?.personaId, officeAssessment:options.officeContext?.assessmentKey })).digest("hex");
       if (options.retryOfRunId) queuedRun.retryOfRunId = options.retryOfRunId;
       if (pinnedTenantId) queuedRun.tenantId = pinnedTenantId;
       queuedRun.trigger = options.trigger ?? "manual";
@@ -1278,17 +1313,19 @@ export class RunService {
         };
       }
 
+      if (agentSchedule && this.host.scheduleIsLocal?.(agent) === false)
+        throw new ScheduleUnavailableError("This schedule moved. Check Where it runs in Agents.");
       await this.host.write({
         ...persisted,
         ...(agentSchedule ? {
           installedAgents: persisted.installedAgents.map((entry) => entry.slug === agentSlug && entry.schedule
-            ? { ...entry, schedule: { ...entry.schedule, lastScheduledRunAt: queuedRun.queuedAt } }
+            ? { ...entry, schedule: afterScheduledAttempt(entry.schedule, queuedRun.queuedAt) }
             : entry),
         } : {}),
         runs: [queuedRun, ...persisted.runs],
       });
 
-      return { agent, providerId, model, queuedRun };
+      return { agent, providerId, model, queuedRun, once: agentSchedule && agent.schedule?.calendar?.date !== undefined };
     });
 
     this.recordChatReceipt(queued.queuedRun);
@@ -1303,7 +1340,7 @@ export class RunService {
       providerId: queued.providerId,
       model: queued.model,
     }));
-    this.host.emitStateChanged("run-updated", queued.queuedRun.id);
+    this.host.emitStateChanged(queued.once ? ONE_TIME_SCHEDULE_CONSUMED : "run-updated", queued.queuedRun.id);
     this.host.recordLearningEventSafely({
       tenantId: queued.queuedRun.tenantId,
       agentSlug: queued.agent.slug,
@@ -1719,6 +1756,7 @@ export class RunService {
         await this.host.checkChatRunSession?.(tenant);
         this.assertTenantOpen(tenant.id);
       }
+      if (run.agentSlug === "stale-guest-cleanup") assertGuestConnection(persisted, run);
       if (isServerRolePilot(run)) {
         checkedTenant(persisted, run);
         assertAgentCompatible(withAgentCompatibility(agent, this.host.appVersion), "run");
@@ -1951,7 +1989,7 @@ export class RunService {
   /** Every run builds the provider LLM. */
   private async baseRunLlm(
     run: RunRecord,
-    _agent: AgentSummary,
+    agent: AgentSummary,
     providerId: ProviderId,
     model: string | undefined,
   ): Promise<RunLlmApi> {
@@ -1968,9 +2006,15 @@ export class RunService {
     if (legacyOllama && verifyOllama && (!model || !(await verifyOllama(model)))) {
       throw new Error(`OpenAdminOS could not confirm that ${model ?? "the saved Ollama model"} still runs on this device, so nothing was sent to it. Start the run again.`);
     }
+    const overlay = run.tenantId && agent.slug !== "device-health-sample" && !isPortableSkill(agent.slug)
+      ? this.host.selfTrainingPromptOverlay(run.tenantId, agent.slug)
+      : undefined;
     let llm: RunLlmApi;
     try {
-      llm = await this.host.buildLlm(providerId, model, run.providerEndpointBinding, { tenantIds: run.tenantId ? [run.tenantId] : [], sessionKey: `run:${run.id}` }, isPortableSkill(run.agentSlug));
+      const base = await this.host.buildLlm(providerId, model, run.providerEndpointBinding,
+        { tenantIds: run.tenantId ? [run.tenantId] : [], sessionKey: `run:${run.id}` },
+        isPortableSkill(run.agentSlug), overlay?.recordDispatch);
+      llm = overlay ? withSelfTrainingOverlay(base, overlay.text) : base;
     } catch (error) {
       if (run.providerEndpointBinding && error instanceof Error && error.name === "ProviderEndpointChangedError") {
         throw new Error("The provider's settings changed after this run was reviewed, so nothing was sent with the new settings. Review the run again.");
@@ -2006,11 +2050,6 @@ export class RunService {
     });
   }
 
-  private withOverlay(_run: RunRecord, llm: RunLlmApi, tenantId: string, agentSlug: string): RunLlmApi {
-    const overlay = this.host.selfTrainingPromptOverlay(tenantId, agentSlug);
-    return overlay ? withSelfTrainingOverlay(llm, overlay) : llm;
-  }
-
   private stampTenant(run: RunRecord, tenantId: string): RunRecord {
     return { ...run, tenantId };
   }
@@ -2026,7 +2065,7 @@ export class RunService {
     try {
       if ((await this.getRun(input.run.id))?.status === "cancelled") return;
       const driver = input.agent.mode === "write" ? executePlan : executeRun;
-      const baseLlm = await this.baseRunLlm(input.run, input.agent, input.providerId, input.model);
+      const llm = await this.baseRunLlm(input.run, input.agent, input.providerId, input.model);
       // A run without a tenant was admitted only for an agent that calls
       // no service API. It gets no tenant session, and a Graph client
       // that refuses every call, so nothing can reach a service.
@@ -2040,9 +2079,6 @@ export class RunService {
         : input.agent.slug === "intune-rbac-hardener"
         ? await hardenerPlanningGraph(this.host, input.run, input.agent, controller.signal)
         : await this.host.buildGraph(input.run.tenantId, input.agent.scopes, this.executionOptions(input.run, controller.signal));
-      const llm = selection.tenantId && !isPortableSkill(input.agent.slug)
-        ? this.withOverlay(input.run, baseLlm, selection.tenantId, input.agent.slug)
-        : baseLlm;
       const stamp = (next: RunRecord) => (selection.tenantId ? this.stampTenant(next, selection.tenantId) : next);
       const stampedRun = stamp(input.run);
       await this.persistRunSnapshot(stampedRun);
@@ -2173,8 +2209,12 @@ export class RunService {
       assertRunCanApply(input.run);
       if ((await this.getRun(input.run.id))?.status === "cancelled") return;
       if (!input.run.tenantId) throw new Error(noOrganizationRunCopy(input.agent));
-      const baseLlm = await this.baseRunLlm(input.run, input.agent, input.providerId, input.model);
+      const llm = await this.baseRunLlm(input.run, input.agent, input.providerId, input.model);
       const execution = this.executionOptions(input.run, controller.signal);
+      if (input.run.agentSlug === "stale-guest-cleanup") {
+        assertGuestConnection(await this.host.read(), input.run);
+        execution.beforeWrite = async () => { assertGuestConnection(await this.host.read(), input.run); };
+      }
       if (input.run.undoOfRunId) await assertRoleUndo(this.host, input.run, controller.signal);
       const preflight = isServerRolePilot(input.run)
         ? rolePreflight(this.host, input.run, await freshServerAccess(this.host, input.run, controller.signal))
@@ -2183,7 +2223,6 @@ export class RunService {
       const selection = await this.host.buildGraph(input.run.tenantId, input.agent.scopes, execution);
       const planning = input.agent.slug === "intune-rbac-hardener"
         ? await hardenerPlanningGraph(this.host, input.run, input.agent, controller.signal) : selection;
-      const llm = this.withOverlay(input.run, baseLlm, selection.tenantId, input.agent.slug);
       controller.signal.throwIfAborted();
       // Re-plan read-only against the live tenant immediately before apply,
       // for every agent write run. Replanning has no mutation authority, and
@@ -2223,8 +2262,9 @@ export class RunService {
       // actions in the reviewed order; the fresh plan only decides
       // whether apply may start.
       applying = true;
+      let done: RunRecord;
       try {
-        const done = await executeApply({
+        done = await executeApply({
           signal: controller.signal,
           run: withUsageOf(input.run, usage),
           agent: input.agent,
@@ -2246,22 +2286,43 @@ export class RunService {
           onProgress: (next) =>
             this.queueRunSnapshot(this.stampTenant(next, selection.tenantId)),
         });
-        if (done.status === "completed" && isServerRolePilot(done)) {
-          // A failed check must never turn a completed apply into a retryable write.
-          try {
-            const current = await this.getRun(done.id);
-            if (current?.rbacVerification?.expected) await this.checkRbacVerification(done.id, "read");
-          } catch {
-            await this.appendRunLog(done.id, "warn", "The role could not be verified. Open this run and select Check again.").catch(() => undefined);
-          }
-        }
       } finally {
-        // An apply that threw partway may still have committed earlier
-        // actions; marking stale is safe either way, so always invalidate.
+        // Invalidate before any read-back delay. Even a failed apply can
+        // have committed an earlier action in the batch.
         this.invalidateGraphCacheAfterWrite(input.run.id, selection.tenantId, {
           scopes: input.agent.scopes,
           paths: input.plan.actions.flatMap((action) => action.request?.path ? [action.request.path] : []),
         });
+      }
+      if (done.status === "completed" && done.agentSlug === "stale-guest-cleanup") {
+        // Persisted apply results survive an interrupted verification and are never replayed.
+        try {
+          const current = await this.getRun(done.id);
+          if (current?.tenantId && current.guestVerification && current.status === "completed") {
+            const guestVerification = await verifyGuestDisables(this.host, current, controller.signal);
+            await this.host.serialize(async () => {
+              const state = await this.host.read();
+              const latest = state.runs.find(run => run.id === current.id);
+              if (!latest?.tenantId || latest.status !== "completed" || latest.confirmedAt !== current.confirmedAt ||
+                  latest.tenantId !== current.tenantId || this.host.tenantWritable?.(latest.tenantId) === false) return;
+              assertGuestConnection(state, latest);
+              await this.host.write({ ...state, runs: state.runs.map(run =>
+                run.id === latest.id ? { ...run, guestVerification } : run) });
+              this.host.emitStateChanged("run-updated", latest.id);
+            });
+          }
+        } catch {
+          await this.appendRunLog(done.id, "warn", "Read-back could not be saved. Check the guest accounts in Entra before retrying.").catch(() => undefined);
+        }
+      }
+      if (done.status === "completed" && isServerRolePilot(done)) {
+        // A failed check must never turn a completed apply into a retryable write.
+        try {
+          const current = await this.getRun(done.id);
+          if (current?.rbacVerification?.expected) await this.checkRbacVerification(done.id, "read");
+        } catch {
+          await this.appendRunLog(done.id, "warn", "The role could not be verified. Open this run and select Check again.").catch(() => undefined);
+        }
       }
     } catch (error) {
       await this.persistFailedSnapshot(withUsageOf(input.run, usage), input.agent, applying ? error : notAppliedError(error));
@@ -2579,21 +2640,32 @@ export class RunService {
     }
   }
 
-  async persistRunSnapshot(run: RunRecord): Promise<void> {
+  async persistRunSnapshot(run: RunRecord, failedSchedule?: AgentSchedule): Promise<void> {
     run = await this.withModelFitIssue(run);
-    let deliveryCandidate: RunRecord | undefined;
+    let processDeliveries = false;
     await this.host.serialize(async () => {
       const persisted = await this.host.read();
       const previous = persisted.runs.find((existing) => existing.id === run.id);
       if (previous?.chatSource) run = { ...run, chatSource: previous.chatSource };
+      if (previous?.briefSource) run = { ...run, briefSource: previous.briefSource };
       if (previous?.undoReview) run = { ...run, undoReview: previous.undoReview };
       if (previous?.writeReview) run = { ...run, writeReview: previous.writeReview };
       if (previous?.rbacVerification) run = withRoleReceipt(run, previous.rbacVerification);
+      const guestVerification = previous?.guestVerification ?? initialGuestVerification(run);
+      if (guestVerification) run = { ...run, guestVerification };
       // A later snapshot of the same failure keeps the fit issue confirmed when it failed.
       if (run.status === "failed" && !run.modelFit && previous?.modelFit && previous.error === run.error) run = { ...run, modelFit: previous.modelFit };
       // A run deleted with its disconnected tenant never comes back from a
       // late snapshot, and its report is never delivered.
       if (!previous && run.tenantId && this.host.tenantWritable && !this.host.tenantWritable(run.tenantId)) return;
+      // System Graph requests append log entries directly to persisted state
+      // while their step snapshots still carry the original list. Preserve
+      // those entries in append order, including across a cancellation.
+      if (previous && (previous.status === "cancelled" ||
+          run.origin === "baseline-rollback" || run.origin === "external-proposal")) {
+        const saved = new Set(previous.logs.map(log => log.id));
+        run = { ...run, logs: [...previous.logs, ...run.logs.filter(log => !saved.has(log.id))] };
+      }
       if (previous?.status === "cancelled") {
         const steps = previous.steps.map((step) => {
           const incoming = run.steps.find((candidate) => candidate.id === step.id);
@@ -2602,13 +2674,11 @@ export class RunService {
           if (incoming.status === "failed" && /cancelled/i.test(incoming.detail ?? "")) return { ...step, detail: incoming.detail };
           return { ...incoming, thinking: incoming.thinking ? { ...incoming.thinking, streaming: false } : undefined };
         });
-        const logs = [...previous.logs];
-        for (const log of run.logs) if (!logs.some((existing) => existing.id === log.id)) logs.push(log);
         // Model calls made before the run stopped were billed, so a late
         // snapshot that counts more of them keeps its usage.
         const kept = (run.usage?.calls ?? 0) > (previous.usage?.calls ?? 0) ? withUsageOf(previous, run) : previous;
         await this.host.write({ ...persisted, runs: persisted.runs.map((existing) =>
-          existing.id === run.id ? { ...kept, steps, logs } : existing) });
+          existing.id === run.id ? { ...kept, steps, logs: run.logs } : existing) });
         return;
       }
       if (previous && isTerminalRunStatus(previous.status) && !isTerminalRunStatus(run.status)) return;
@@ -2636,19 +2706,30 @@ export class RunService {
         : [nextRun, ...persisted.runs];
       // Grants are recorded from the scopes tokens return during the run
       // (see the host's buildGraph), never from the agent's declaration.
-      await this.host.write({ ...persisted, runs: nextRuns });
-      if (previous?.status !== nextRun.status) this.host.emitStateChanged("run-updated", nextRun.id);
+      let installedAgents = persisted.installedAgents;
+      if (failedSchedule) {
+        // A failed preflight also uses the slot. Another tick may already
+        // have consumed it while the failure was being classified.
+        const agent = installedAgents.find(a => a.slug === run.agentSlug);
+        if (!agent?.schedule || !sameSlot(agent.schedule, failedSchedule) ||
+            this.host.scheduleIsLocal?.(agent) === false) return;
+        const schedule = afterScheduledAttempt(agent.schedule, run.queuedAt);
+        installedAgents = installedAgents.map(a => a === agent ? { ...a, schedule } : a);
+      }
+      const nextState = { ...persisted, installedAgents, runs: nextRuns };
+      if (!wasTerminal && isNowTerminal) {
+        await this.host.enqueueRunDeliveries(nextRun, nextState);
+        processDeliveries = true;
+      }
+      await this.host.write(nextState);
+      if (previous?.status !== nextRun.status) {
+        this.host.emitStateChanged(failedSchedule?.calendar?.date ? ONE_TIME_SCHEDULE_CONSUMED : "run-updated", nextRun.id);
+      }
       if (!wasTerminal && isNowTerminal) {
         this.host.notifyRunFinished(nextRun);
       }
-      if (!wasTerminal && isNowTerminal) {
-        deliveryCandidate = nextRun;
-      }
     });
-    if (deliveryCandidate) {
-      await this.host.enqueueRunDeliveries(deliveryCandidate);
-      void this.host.processPendingRunDeliveries();
-    }
+    if (processDeliveries) void this.host.processPendingRunDeliveries();
   }
 
   private assessPlan(run: RunRecord, state: RunPersistedState): RunRecord["riskAssessment"] {

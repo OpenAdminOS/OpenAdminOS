@@ -2,10 +2,15 @@ import { beforeQuit } from "./before-quit.js";
 import { CallCapture, callCaptureExecutable } from "./nova-call-capture/capture.js";
 import { NovaCallSession } from "./nova-call-capture/session.js";
 import { NovaVad } from "./nova-speech/vad.js";
+import { rehearseLocally } from "./network-rehearsal.js";
+import { validateAgentSchedule } from "../src/shared/agent-schedule.js";
 import { getPortableSkillStatus, exportPortableSkill } from "./portable-skill.js";
+import { CompanionDraftHandoff } from "./companion-draft.js";
+import { companionDraftScope } from "../src/shared/companion-draft.js";
 import { parseRunSelection } from "./intune-chat/run-evidence.js";
 import { ModelOverrideError } from "./intune-chat/model-fit.js";
 import { readLmStudioDisk, readOllamaDisk } from "./hardware-probe.js";
+import { ModelCatalogUpdates } from "./model-catalog-updates.js";
 import { LocalModelManagement } from "./local-model-management.js";
 import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
 import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
@@ -23,7 +28,8 @@ import { screenPolicyRefusal } from "./nova-screen-question.js";
 import { DEFAULT_NOVA_KEY, NOVA_PICKER_KEY_CONFLICT } from "../src/shared/nova-keyboard.js";
 import { anchoredNovaBounds, elementCenter } from "./nova-element-position.js";
 import type { DesktopRect } from "./device-control/desktop/protocol.js";
-import { handleNovaWindow, showMainWindow } from "./nova-window-ipc.js";
+import { handleNovaWindow } from "./nova-window-ipc.js";
+import { desktopStartup, mainWindowLauncher, startupFailureMessage, waitForMainFrame, type StartupFile } from "./desktop-startup.js";
 import { NovaWindowSession } from "./nova-window-session.js";
 import { NovaWindowShortcut } from "./nova-window-shortcut.js";
 import { LocalSpeech, novaVoiceFetch } from "./nova-speech/local.js";
@@ -33,7 +39,8 @@ import { LLAMA_BUILD } from "./machines/llama-release.js";
 import { inspectMachineGguf } from "./machines/gguf.js";
 import { createMachinesCapture } from "./machines/capture.js";
 import { pairingQrDataUrl } from "./pairing-qr.js";
-import { runNotificationTitle, tokenCachePartition } from "./state-helpers.js";
+import { tokenCachePartition } from "./state-helpers.js";
+import { notificationBodyForRun, runNotificationTitle, shouldNotifyScheduledRun } from "./run-outcome.js";
 import { saveAuditLogExport } from "./save-audit-log-export.js";
 import { supportedChatLocale, type ChatDateTimeLocale } from "../src/shared/chat-date-time.js";
 import { NovaService } from "./nova.js";
@@ -141,9 +148,12 @@ import {
   loadWindowState,
 } from "./window-state.js";
 import {
+  idleSchedulerCleanup,
   launchAgentState,
   macosSchedulerPlist,
+  ONE_TIME_SCHEDULE_CONSUMED,
   windowsTaskBinary,
+  windowsTaskRunsScheduler,
   windowsTaskState,
 } from "./scheduler-registration.js";
 import {
@@ -166,7 +176,6 @@ import type {
   CompanionLaunchSettings,
   AgentDiscordDelivery,
   AgentOutlookDelivery,
-  AgentScheduleInput,
   AgentSignalDelivery,
   AgentSlackDelivery,
   AgentTeamsDelivery,
@@ -286,7 +295,10 @@ const isMenuBarLaunch = process.argv.includes(MENU_BAR_ARG);
 const isMacosLoginItemLaunch = wasOpenedByMacosLoginItem();
 const isIntuneChatSmokeLaunch =
   !app.isPackaged && process.env.OPENADMINOS_INTUNE_CHAT_SMOKE === "1";
-const isAdminThreadsSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_ADMIN_THREADS_SMOKE === "1";
+const networkRehearsal = !app.isPackaged && process.env.OPENADMINOS_AGENT_NETWORK_REHEARSAL === "1";
+const isDailySmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_DAILY_SMOKE === "1";
+const isCheckSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_REUSABLE_CHECK_SMOKE === "1";
+const isAdminThreadsSmoke = isCheckSmoke || isDailySmoke || (isIntuneChatSmokeLaunch && process.env.OPENADMINOS_ADMIN_THREADS_SMOKE === "1");
 const isChatThreadSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_CHAT_THREAD_SMOKE === "1";
 const isRoleCheckSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_ROLE_CHECK_SMOKE === "1";
 const intuneChatSmokeUserData = process.env.OPENADMINOS_INTUNE_CHAT_SMOKE_USER_DATA;
@@ -432,10 +444,10 @@ function chatDateTimeArguments(): string[] {
 }
 
 let mainWindow: BrowserWindow | null = null;
-let mainWindowLoad: Promise<void> | undefined;
 let companionWindow: BrowserWindow | null = null;
 let menuBarTray: Tray | null = null;
 let store: AppStateStore;
+const companionDraft = new CompanionDraftHandoff(async () => companionDraftScope(await store.getAppState()), openMainWindow);
 // Team features stay off until a valid licence is found; see enterprise.ts.
 let enterprise: EnterpriseService | undefined;
 /** The last schedule placements a team features module reported; set when the app starts. */
@@ -641,6 +653,14 @@ function writeMacosLaunchAgent(): void {
 function removeMacosLaunchAgent(guard: () => void = () => undefined): void {
   const plistPath = macosSchedulerPlistPath();
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  // Unlink first. At quit a LaunchAgent may be unloading its own process.
+  guard();
+  if (existsSync(plistPath)) {
+    if (!lstatSync(plistPath).isFile()) {
+      throw new Error(`something other than the scheduler file is at ${plistPath}, so it was left in place`);
+    }
+    rmSync(plistPath, { force: true });
+  }
   // Only this service by its label: given a path, launchctl unloads every
   // job definition it finds there, which could be other apps' jobs.
   guard();
@@ -649,18 +669,6 @@ function removeMacosLaunchAgent(guard: () => void = () => undefined): void {
   } catch {
     // Already unloaded.
   }
-  let stat: ReturnType<typeof lstatSync> | undefined;
-  try {
-    stat = lstatSync(plistPath);
-  } catch {
-    stat = undefined;
-  }
-  if (!stat) return;
-  if (!stat.isFile()) {
-    throw new Error(`something other than the scheduler file is at ${plistPath}, so it was left in place`);
-  }
-  guard();
-  rmSync(plistPath, { force: true });
 }
 
 function seedIntuneChatSmokeState(userDataDir: string): void {
@@ -678,8 +686,8 @@ function seedIntuneChatSmokeState(userDataDir: string): void {
     join(userDataDir, "state.json"),
     JSON.stringify(
       {
-        activeProviderId: "ollama",
-        activeModelByProviderId: { ollama: smokeModelName },
+        activeProviderId: isDailySmoke ? "anthropic" : "ollama",
+        activeModelByProviderId: { ollama: smokeModelName, ...(isDailySmoke ? { anthropic: "contoso-hosted-fixture" } : {}) },
         automaticNetworkRequestsEnabled: false,
         installedAgents: isAdminThreadsSmoke ? agents : [
           ...(agents ?? []),
@@ -698,7 +706,23 @@ function seedIntuneChatSmokeState(userDataDir: string): void {
             installedAt: now,
           },
         ],
-        runs: isRoleCheckSmoke ? [roleCheckSmokeRun(now), roleCheckSmokeRun(now, true), {
+        runs: isDailySmoke ? [{
+          id: "smoke-mfa", agentSlug: "mfa-gap-audit", tenantId: "smoke-tenant",
+          status: "completed", queuedAt: now, finishedAt: now, steps: [], logs: [],
+          briefSource: { mode: "read", homeAccountId: "smoke-home-account", clientId: GRAPH_CLI_CLIENT_ID },
+          result: {
+            overview: [{ reported: 35, capable: 7, notCapable: 28 }],
+            gapBreakdown: [{ admins: 3, guests: 3 }],
+            usersWithoutUsableMfa: [{ id: "private-account-marker", isMfaCapable: false }],
+          },
+        }, ...[1, 4].map((n, i) => ({
+          id: "smoke-check-" + i, agentSlug: "compliance-overview", tenantId: "smoke-tenant",
+          status: "completed", assessmentKey: "settings-a", trigger: "schedule",
+          queuedAt: new Date(Date.now() - (5 - i * 2) * 60_000).toISOString(),
+          finishedAt: new Date(Date.now() - (4 - i * 2) * 60_000).toISOString(),
+          briefSource: { mode: "read", homeAccountId: "smoke-home-account", clientId: GRAPH_CLI_CLIENT_ID },
+          result: { totalDevices: 8, counts: { noncompliant: n } }, steps: [], logs: [],
+        }))] : isRoleCheckSmoke ? [roleCheckSmokeRun(now), roleCheckSmokeRun(now, true), {
           id: "smoke-partial-run", agentSlug: "offboarding-agent", tenantId: "smoke-tenant",
           status: "completed", queuedAt: now, confirmedAt: now, finishedAt: now, steps: [], logs: [],
           result: { successCount: 1, failureCount: 1 },
@@ -1172,6 +1196,8 @@ function roleCheckSmokeRun(now: string, deletedChat = false): RunRecord {
   };
 }
 const smokeGraphCounts = { reads: 0, writes: 0 };
+const smokeGuest = "eeeeeeee-3333-4444-5555-666666666666";
+let smokeDisabled = false;
 function createIntuneChatSmokeGraph(): RunGraphApi {
   const captureTime = Date.now();
   const syncDaysAgo = (days: number) =>
@@ -1188,6 +1214,11 @@ function createIntuneChatSmokeGraph(): RunGraphApi {
     async request(input) {
       if (input.method !== "GET") {
         smokeGraphCounts.writes++;
+        if (isDailySmoke && input.path === "/users/" + smokeGuest && input.method === "PATCH" &&
+            JSON.stringify(input.body) === '{"accountEnabled":false}' && !smokeDisabled) {
+          smokeDisabled = true;
+          return undefined;
+        }
         throw new Error("The Intune Chat smoke test must not perform write actions.");
       }
       smokeGraphCounts.reads++;
@@ -1203,6 +1234,25 @@ function createIntuneChatSmokeGraph(): RunGraphApi {
         throw new Error("The role read was denied.");
       }
       if (isAdminThreadsSmoke) {
+        if (isDailySmoke) {
+          if (input.path === "/reports/authenticationMethods/userRegistrationDetails") return { value: [
+            { id: "private-account-marker", userDisplayName: "Local Name Fixture" },
+          ] };
+          if (input.path === "/auditLogs/directoryAudits") return { value: [
+            { id: "audit", activityDateTime: syncDaysAgo(0), result: "failure" },
+          ] };
+          if (input.path === "/users/" + smokeGuest) return { id: smokeGuest, userType: "Guest", accountEnabled: !smokeDisabled };
+          const policy = "33333333-3333-4444-5555-666666666666";
+          const directory = "44444444-3333-4444-5555-666666666666";
+          if (input.path === "/deviceManagement/managedDevices") return { value: [{
+            id: "22222222-3333-4444-5555-666666666666", deviceName: "FIN-05", azureADDeviceId: directory,
+            lastSyncDateTime: syncDaysAgo(0), complianceState: "noncompliant",
+          }] };
+          if (input.path.endsWith("/deviceCompliancePolicyStates")) return { value: [{ id: policy, displayName: "Windows", state: "nonCompliant" }] };
+          if (input.path.endsWith("/settingStates")) return { value: [{ settingName: "Secure boot", state: "nonCompliant" }] };
+          if (input.path.endsWith("/devices")) return { value: [{ id: policy, deviceId: directory, accountEnabled: true, isManaged: true, isCompliant: false }] };
+          if (input.path.endsWith("/deviceConfigurationStates") || input.path.endsWith("/autopilotEvents") || input.path.endsWith("/alerts_v2")) return { value: [] };
+        }
         const groupId = "22222222-3333-4444-5555-666666666666";
         const userId = "99999999-3333-4444-5555-666666666666";
         if (input.path === "/groups" && input.query?.$filter === "displayName eq 'Finance'") {
@@ -1218,7 +1268,7 @@ function createIntuneChatSmokeGraph(): RunGraphApi {
       }
       if (isAdminThreadsSmoke && input.path === "/users") {
         return { value: [{
-          id: "guest-smoke", accountEnabled: true, displayName: "Example Guest",
+          id: smokeGuest, userType: "Guest", accountEnabled: true, displayName: "Example Guest",
           userPrincipalName: "guest@smoke.invalid", externalUserState: "Accepted",
           signInActivity: { lastSignInDateTime: syncDaysAgo(200) },
           externalUserStateChangeDateTime: syncDaysAgo(300), createdDateTime: syncDaysAgo(300),
@@ -1226,7 +1276,7 @@ function createIntuneChatSmokeGraph(): RunGraphApi {
       }
       if (isAdminThreadsSmoke && input.path === "/deviceManagement/managedDevices") {
         return { value: ["WIN-SELECTED", "WIN-OMITTED", "WIN-UNKNOWN"].map((deviceName, i) => ({
-          id: "smoke-device-" + i, deviceName, lastSyncDateTime: syncDaysAgo(210 - i),
+          id: "smoke-device-" + i, deviceName, ...(isCheckSmoke ? { deviceCategoryDisplayName: i ? null : "KIOSK" } : {}), lastSyncDateTime: syncDaysAgo(210 - i),
           managedDeviceOwnerType: i === 2 ? undefined : "company",
           managementState: "managed", operatingSystem: "Windows", complianceState: "noncompliant",
         })) };
@@ -1308,6 +1358,27 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
     available: true,
     defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
     async complete(options) {
+      if (isCheckSmoke && options.prompt.includes("Matching devices")) {
+        if (/WIN-SELECTED|WIN-OMITTED|WIN-UNKNOWN/.test(options.prompt)) throw new Error("Device names reached the model.");
+        return { text: "Two devices matched.", model: smokeModelName };
+      }
+      if (isDailySmoke && options.prompt.includes("run:counts")) {
+        if (options.prompt.includes("Local Name Fixture")) throw new Error("A displayed name entered the model prompt.");
+        hostedResultSmokeCalls++;
+        if (hostedResultSmokeCalls === 2) {
+          if (!options.prompt.includes("Guests without usable MFA") || (options.prompt.match(/"label":/g)?.length !== 1) ||
+              /private-account-marker|Admins without usable MFA|Review the three admin accounts|Which accounts should I prioritize/.test(options.prompt)) {
+            throw new Error("The new question inherited earlier content or the wrong counts.");
+          }
+          return { text: "The selected count covers three guests.", model: "contoso-hosted-fixture" };
+        }
+        if (!options.prompt.includes("Admins without usable MFA") || !options.prompt.includes("Accounts without usable MFA") ||
+            /private-account-marker|Guests without usable MFA|FIN-05/.test(options.prompt) ||
+            (options.prompt.match(/"label":/g)?.length !== 4)) {
+          throw new Error("The recording provider received unexpected report context.");
+        }
+        return { text: "Review the three admin accounts first.", model: "contoso-hosted-fixture" };
+      }
       if (isAdminThreadsSmoke && options.prompt.startsWith("Summarize this saved selection.")) {
         hostedResultSmokeCalls++;
         if (/WIN-SELECTED|WIN-OMITTED|WIN-UNKNOWN/.test(options.prompt) ||
@@ -1325,6 +1396,11 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
       };
     },
     async *stream(options) {
+      if (isCheckSmoke && options.prompt.includes("Matching devices")) {
+        const { text } = await this.complete(options);
+        yield { delta: text, accumulated: text, done: true, model: smokeModelName };
+        return;
+      }
       if (isAdminThreadsSmoke && options.prompt.includes("He was removed from the Finance group yesterday.")) {
         const answer = "Check Alex’s individual sign-in event.";
         yield { delta: answer, accumulated: answer, done: true, model: smokeModelName };
@@ -1466,7 +1542,7 @@ function failScreenshotCapture(error: unknown): void {
   app.exit(1);
 }
 
-type ChatSmokePhase = "start" | "resume" | "check" | "read" | "preview" | "evidence" | "plan" | "reject" | "investigate" | "individual" | "role" | "hosted-result" | "unrelated";
+type ChatSmokePhase = "skill" | "save-skill" | "repeat-skill" | "rehearse" | "retry-peer" | "start" | "resume" | "check" | "read" | "preview" | "evidence" | "plan" | "reject" | "investigate" | "individual" | "role" | "hosted-result" | "unrelated" | "brief" | "daily" | "record" | "names" | "report";
 
 async function runIntuneChatSmoke(): Promise<void> {
   if (!isIntuneChatSmokeLaunch) return;
@@ -1481,6 +1557,30 @@ async function runIntuneChatSmoke(): Promise<void> {
     window.webContents.reload();
     await loaded;
   };
+  if (isCheckSmoke) {
+    await step("skill");
+    const before = smokeGraphCounts.reads;
+    await step("save-skill");
+    const state = await store.getAppState();
+    if (state.installedAgents.some(a => a.slug.startsWith("device-check-")) || state.runs.length ||
+        smokeGraphCounts.writes || before !== smokeGraphCounts.reads) throw new Error("Saving the check caused a side effect.");
+    await step("repeat-skill");
+    const repeated = await store.getAppState();
+    if (repeated.runs.length !== 2 || repeated.runs.some(run => run.status !== "completed" ||
+        (run.result as { count?: number })?.count !== 2) ||
+        repeated.installedAgents.some(a => a.schedule?.enabled) || repeated.scheduleSuggestionRunIds?.length ||
+        smokeGraphCounts.reads !== before + 2 || smokeGraphCounts.writes) throw new Error("The repeated check or dismissal did not match the reviewed filters.");
+    if (networkRehearsal) {
+      await step("rehearse");
+      await reload();
+      await step("retry-peer");
+      if (before + 2 !== smokeGraphCounts.reads || smokeGraphCounts.writes || (await store.getAppState()).runs.length !== 2)
+        throw new Error("The rehearsal used the tenant or started an agent.");
+    }
+    console.log("[intune-chat-smoke] passed", JSON.stringify({ ...smokeGraphCounts, networkRehearsal }));
+    app.exit(0);
+    return;
+  }
   if (isRoleCheckSmoke) {
     const result = await step("role");
     if (smokeGraphCounts.reads !== 5 || smokeGraphCounts.writes) throw new Error("Role checks must issue exactly five reads and no writes.");
@@ -1494,6 +1594,36 @@ async function runIntuneChatSmoke(): Promise<void> {
       }
     }
     console.log("[intune-chat-smoke] passed", JSON.stringify({ ...result, ...smokeGraphCounts, reviewAuditEvents: 3 }));
+    app.exit(0);
+    return;
+  }
+  if (isDailySmoke) {
+    await step("brief");
+    if (smokeGraphCounts.reads || smokeGraphCounts.writes) throw new Error("The local briefing used Graph.");
+    const audit = JSON.parse((await store.exportAuditLog({ format: "json" })).content);
+    if (audit.events.some((row: { type: string }) => row.type === "hosted-provider.consent")) {
+      throw new Error("A local brief recorded a hosted consent.");
+    }
+    await store.setActiveProviderAndModel("ollama", smokeModelName);
+    await reload();
+    await step("daily");
+    await store.setActiveProviderAndModel("anthropic", "contoso-hosted-fixture");
+    await reload();
+    const saved = await step("record");
+    const afterDevice = JSON.parse((await store.exportAuditLog({ format: "json" })).content);
+    if (afterDevice.events.some((row: { type: string }) => row.type === "hosted-provider.consent")) {
+      throw new Error("The device investigation recorded a hosted consent.");
+    }
+    if (!smokeDisabled || smokeGraphCounts.writes !== 1) throw new Error("Expected one reviewed synthetic guest change.");
+    const beforeNames = smokeGraphCounts.reads;
+    await step("names");
+    if (smokeGraphCounts.reads !== beforeNames + 2) throw new Error("Expected one fresh read per explicit reveal.");
+    const beforeReport = smokeGraphCounts.reads;
+    const report = await step("report");
+    if (hostedResultSmokeCalls !== 2 || smokeGraphCounts.reads !== beforeReport || smokeGraphCounts.writes !== 1) {
+      throw new Error("Each report question should make one confirmed model call and no Graph requests.");
+    }
+    console.log("[intune-chat-smoke] passed", JSON.stringify({ ...saved, ...report, ...smokeGraphCounts }));
     app.exit(0);
     return;
   }
@@ -3427,9 +3557,12 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
     const card = (slug: string) => document.querySelector(`section[aria-label="Agent run · ${slug}"]`);
     const readAgent = "find-inactive-devices";
     const writeAgent = "stale-guest-cleanup";
-    const launch = async (slug: string, button: string) => {
-      await setTextarea("/" + slug);
-      await clickNamedButton("Send");
+    const launch = async (slug: string, button: string, suggested = false) => {
+      if (suggested) await clickNamedButton(button);
+      else {
+        await setTextarea("/" + slug);
+        await clickNamedButton("Send");
+      }
       const dialog = () => Array.from(document.querySelectorAll('[role="dialog"]')).find(item => item.textContent?.includes("Review run"));
       await waitFor(() => Boolean(dialog()), "agent preflight");
       if (slug === readAgent) {
@@ -3440,6 +3573,121 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       action()!.click();
       await waitFor(() => location.hash.startsWith("#/runs/") && Boolean(findNamedButton("Back to conversation")), "linked run");
     };
+    const note = "Checked the guest owner and documented the approval.";
+    if (phase === "skill") {
+      await waitFor(newChatReady, "empty Chat");
+      await setTextarea("Which managed devices have not synced in the last 30 days?");
+      await clickNamedButton("Send");
+      await waitFor(() => Boolean(findNamedButton("Save as skill")), "a reusable device answer");
+      return {};
+    }
+    if (phase === "save-skill") {
+      await clickNamedButton("Save as skill");
+      await waitFor(() => bodyText().includes("Related installed agent") && bodyText().includes("last sync older than 30 days"), "exact scope and related agent");
+      const label = Array.from(document.querySelectorAll("label")).find(node => node.textContent?.includes("Exclude devices in the Intune category"));
+      label?.querySelector("input")?.click();
+      await waitFor(() => bodyText().includes("excluding the Kiosk category"), "updated category filter");
+      await clickNamedButton("Save read-only draft");
+      await clickNamedButton("Review saved agent");
+      await waitFor(() => location.hash.includes("/agents/device-check-") && !!findNamedButton("Install"), "separate install action");
+      await clickNamedButton("Install");
+      await waitFor(() => !!findNamedButton("Confirm install"), "installation review");
+      return {};
+    }
+    if (phase === "repeat-skill") {
+      const agentPath = location.hash;
+      await clickNamedButton("Confirm install");
+      await clickNamedButton("Review and run");
+      for (let i = 0; i < 2; i++) {
+        if (i) location.hash = agentPath + "/confirm";
+        const start = () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]');
+        await waitFor(() => start()?.textContent?.trim() === "Start run" && !start()!.disabled, "reviewed read action");
+        start()!.click();
+        await waitFor(() => location.hash.startsWith("#/runs/") && bodyText().includes("Two devices matched."), "reviewed read result");
+        if (!i && findNamedButton("Review schedule")) throw Error("The first run offered a schedule.");
+      }
+      const runPath = location.hash;
+      await clickNamedButton("Review schedule");
+      await waitFor(() => !!document.getElementById("agent-schedule") && bodyText().includes("Automatic runs"), "schedule review");
+      location.hash = runPath;
+      await clickNamedButton("Dismiss suggestion");
+      await waitFor(() => !findNamedButton("Review schedule"), "schedule dismissal");
+      await openNewChat("new investigation");
+      await setTextarea("Which managed devices have synced today?");
+      await clickNamedButton("Send");
+      await waitFor(() => bodyText().includes("This filter cannot be saved as a skill"), "unsupported calendar filter");
+      if (findNamedButton("Save as skill")) throw Error("The calendar question produced a broader draft.");
+      return {};
+    }
+    if (phase === "rehearse" || phase === "retry-peer") {
+      location.hash = "#/office?inbox=1";
+      await clickNamedButton("Open example inbox");
+      if (phase === "rehearse") {
+        await clickNamedButton("Simulate lost acknowledgement");
+        await waitFor(() => bodyText().includes("Acknowledgement lost"), "the lost acknowledgement");
+        return {};
+      }
+      await clickNamedButton("Retry delivery");
+      await waitFor(() => bodyText().includes("One inbox item. Acknowledged."), "a single receipt");
+      if (bodyText().includes("Local result") || findNamedButton("Send to example peer")) throw Error("The receipt ran a task or disclosed a reply.");
+      await clickNamedButton("Count example devices locally");
+      await clickNamedButton("Review example reply");
+      await waitFor(() => bodyText().includes("Reply to Alex / Inventory · 2 of 3"), "exact outgoing example");
+      await clickNamedButton("Send to example peer");
+      await waitFor(() => bodyText().includes("Delivered to the example peer"), "example delivery");
+      return {};
+    }
+    if (phase === "brief") {
+      await waitFor(newChatReady, "empty Chat");
+      if ((await api.getAppState()).activeProviderId !== "anthropic") throw Error("Expected the hosted fixture.");
+      await waitFor(() => bodyText().includes("Monitoring") && bodyText().includes("Noncompliant devices · 4 (+3)"), "changed compliance count");
+      await clickNamedButton("Brief me in Chat");
+      await waitFor(() => location.hash.startsWith("#/chat/") && bodyText().includes("Compared with run smoke-check-0") &&
+        Boolean(findNamedButton("Send")), "local briefing from two reports");
+      return {};
+    }
+    if (phase === "daily") {
+      await openNewChat("morning investigation");
+      await clickNamedButton("Investigate now");
+      await waitFor(() => bodyText().includes("Guest review · 1 of 1") && bodyText().includes("Directory audits · 1") &&
+        Boolean(findNamedButton("Prepare changes")), "suggested guest plan");
+      await launch(writeAgent, "Prepare changes", true);
+      await waitFor(() => Boolean(findNamedButton("Reject plan")), "guest diff");
+      if (!findNamedButton("Apply 1 change")?.disabled) throw Error("The unconfirmed change was enabled.");
+      const input = document.getElementById("run-confirmation-phrase") as HTMLInputElement;
+      const phrase = document.getElementById("run-confirmation-phrase-value")?.textContent;
+      if (!input || phrase !== "DISABLE 1 GUESTS") throw Error("Unexpected synthetic plan.");
+      document.querySelector<HTMLInputElement>('input[name="risk-acknowledgement"]')?.click();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, phrase);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await clickNamedButton("Apply 1 change");
+      await waitFor(() => bodyText().includes("Entra confirmed 1 of 1 guest account disabled"), "independent guest read-back");
+      await clickNamedButton("Back to conversation");
+      await waitFor(() => Boolean(card(writeAgent)?.textContent?.includes("Guests verified")), "verified conversation receipt");
+      await clickNamedButton("Incident record");
+      const editor = () => document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea');
+      await waitFor(() => !!editor() && !editor()?.disabled, "resolution editor");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), note);
+      editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+      await clickNamedButton("Save resolution");
+      await waitFor(() => bodyText().includes("Resolution note saved"), "saved resolution");
+      if (JSON.stringify(await api.getAppState()).includes(note)) throw Error("Note leaked into the general snapshot.");
+      return {};
+    }
+    if (phase === "record") {
+      if ((await api.getAppState()).activeProviderId !== "anthropic") throw Error("Expected the hosted fixture.");
+      await waitFor(() => Boolean(card(writeAgent)?.textContent?.includes("Guests verified")), "durable guest receipt");
+      await openNewChat("saved notes");
+      await clickButton("Resolution notes");
+      await waitFor(() => bodyText().includes(note) && Boolean(findNamedButton("Open source run")), "scoped note after reload");
+      await clickNamedButton("Delete note");
+      await clickNamedButton("Confirm deletion");
+      await waitFor(() => !bodyText().includes(note) && !document.querySelector('[role="dialog"]'), "note removal");
+      await setTextarea('Why is device "FIN-05" noncompliant?');
+      await pressEnterInTextarea();
+      await waitFor(() => bodyText().includes("Intune reported 1 failed compliance setting.") && Boolean(findNamedButton("Send")), "device investigation");
+      return { trend: true, morning: true, verifiedGuest: true, localNote: true, device: true };
+    }
     if (phase === "role") {
       await waitFor(newChatReady, "empty Chat");
       location.hash = "/runs/smoke-role-run";
@@ -3481,6 +3729,57 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       return { readReceipt: true };
     }
     const panel = () => document.querySelector('section[aria-label="Run evidence"]');
+    if (phase === "names") {
+      location.hash = "/runs/smoke-mfa";
+      const name = "Local Name Fixture";
+      await waitFor(() => Boolean(findNamedButton("Show account names")), "ID-only MFA result");
+      if (bodyText().includes(name)) throw new Error("Account name visible by default.");
+      await clickNamedButton("Show account names");
+      await waitFor(() => bodyText().includes(name), "account name beside ID");
+      await clickNamedButton("Show raw");
+      await waitFor(() => Boolean(findNamedButton("Hide raw")), "raw MFA result");
+      if (textOccurrenceCount(name) !== 1 || JSON.stringify(await api.getAppState()).includes(name)) {
+        throw new Error("A displayed name escaped the account table.");
+      }
+      await clickNamedButton("Hide account names");
+      await waitFor(() => !bodyText().includes(name), "hidden account names");
+      await clickNamedButton("Show account names");
+      await waitFor(() => bodyText().includes(name), "fresh names before asking about counts");
+      return {};
+    }
+    if (phase === "report") {
+      location.hash = "/runs/smoke-mfa";
+      await waitFor(() => Boolean(findNamedButton("Run again") && findNamedButton("Ask about this result")), "MFA report actions");
+      await clickNamedButton("Ask about this result");
+      await waitFor(() => location.hash.startsWith("#/chat/") && Boolean(panel()?.textContent?.includes("5 of 5 selected")), "saved MFA preview");
+      const reportChat = location.hash;
+      panel()!.querySelector<HTMLInputElement>('input[aria-label="Guests without usable MFA 3"]')!.click();
+      await waitFor(() => Boolean(panel()?.textContent?.includes("4 of 5 selected")), "selected counts");
+      const suggestion = "Which accounts should I prioritize?";
+      await clickNamedButton(suggestion);
+      await waitFor(() => document.querySelector("textarea")?.value === suggestion, "draft report question");
+      await pressEnterInTextarea();
+      await waitFor(() => bodyText().includes("4 selected counts from MFA gap audit") &&
+        Boolean(document.querySelector("[data-hosted-send]")), "hosted count disclosure");
+      document.querySelector<HTMLButtonElement>("[data-hosted-send]")!.click();
+      await waitFor(() => !panel() && bodyText().includes("Review the three admin accounts first.") &&
+        bodyText().includes("4 of 5 counts selected"), "answer from saved counts");
+      await clickNamedButton("Ask about this result");
+      await waitFor(() => Boolean(panel()?.textContent?.includes("5 of 5 selected")), "another report question");
+      for (const box of panel()!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
+        if (!box.getAttribute("aria-label")?.startsWith("Guests without usable MFA")) box.click();
+      }
+      await waitFor(() => Boolean(panel()?.textContent?.includes("1 of 5 selected")), "guest count alone");
+      await setTextarea("What does this count tell me about guests?");
+      await pressEnterInTextarea();
+      await waitFor(() => bodyText().includes("1 selected count from MFA gap audit") &&
+        Boolean(document.querySelector("[data-hosted-send]")), "second disclosure");
+      document.querySelector<HTMLButtonElement>("[data-hosted-send]")!.click();
+      await waitFor(() => !panel() && bodyText().includes("The selected count covers three guests.") &&
+        bodyText().includes("Review the three admin accounts first."), "two answers retained");
+      if (location.hash !== reportChat) throw new Error("The follow-up opened a different conversation.");
+      return { manualReport: true, repeatQuestion: true };
+    }
     const followUp = "Which of these are company-owned?";
     if (phase === "unrelated") {
       await setTextarea("What is two plus two?");
@@ -4024,13 +4323,18 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
   })();
 
   location.hash = "/settings/chat";
-  await waitFor(
-    () => bodyText().includes("Settings") && bodyText().includes("Accept"),
-    "self-training suggestion",
-  );
-  await clickButton("Accept");
-  await waitFor(() => bodyText().includes("approved instruction"), "accepted self-training overlay");
-  const sawAcceptedLearning = bodyText().includes("approved instruction");
+  await clickSummary("Self-training suggestions");
+  await clickNamedButton("Accept");
+  // The sidebar also contains the prompt. Check the instruction linked to Withdraw.
+  const approvedInstruction = () => {
+    const withdraw = findNamedButton("Withdraw");
+    const id = withdraw?.getAttribute("aria-describedby");
+    return withdraw?.closest("details[open]") && id ? document.getElementById(id) : null;
+  };
+  await waitFor(() => approvedInstruction()?.textContent === testPrompts[0], "the approved Chat instruction");
+  const acceptedId = approvedInstruction()!.id;
+  await clickNamedButton("Withdraw");
+  await waitFor(() => !document.getElementById(acceptedId) && !findNamedButton("Withdraw"), "instruction withdrawal");
   location.hash = "/settings/data";
   await waitFor(
     () =>
@@ -4067,7 +4371,7 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
     hasWorkspaceContextAttachment: sawWorkspaceContextAttachment,
     hasPinnedCategory: sawPinnedCategory,
     hasContextMenuDelete: sawContextMenuDelete,
-    hasAcceptedLearning: sawAcceptedLearning,
+    hasAcceptedLearning: Boolean(acceptedId),
     hasScheduledRefresh: sawScheduledRefresh,
     hasLocalDataControls: sawLocalDataControls,
     hasLocalDataClearModal: sawLocalDataClearModal,
@@ -4594,7 +4898,7 @@ async function getCompanionSnapshot(): Promise<CompanionSnapshot> {
       status: run.status,
       route: `/runs/${run.id}`,
     }));
-  const upcomingSchedules = companionUpcomingSchedules(state, nowMs);
+  const upcomingSchedules = companionUpcomingSchedules(state);
   const recentActivity = state.runs
     .filter((run) => run.status !== "failed")
     .slice(0, 6)
@@ -4641,7 +4945,7 @@ async function runDueReadSchedules(): Promise<CompanionRunDueReadSchedulesResult
   const nowMs = Date.now();
   return runDueCompanionSchedules(state, nowMs, {
     startScheduledRun: async (agent) => {
-      const run = await store.startRun(agent.slug, { trigger: "schedule" });
+      const run = await store.startRun(agent.slug, { trigger: "schedule" }, { dueSchedule: agent.schedule });
       if (run.status === "failed") throw new Error(run.summary ?? run.error);
     },
   });
@@ -5114,6 +5418,7 @@ async function setSchedulerLaunchEnabled(enabled: boolean): Promise<SchedulerLau
     );
   }
 
+  if (enabled) schedulerCleanup.keep();
   if (process.platform === "darwin") {
     if (enabled) writeMacosLaunchAgent();
     else removeMacosLaunchAgent();
@@ -5129,6 +5434,7 @@ async function registerSchedulerIfReady(trigger: "tenant" | "schedule"): Promise
   try {
     if (!(await store.hasConnectedTenant())) return;
     if (!(await store.hasEnabledBackgroundWork())) return;
+    schedulerCleanup.keep();
     const settings = await getSchedulerLaunchSettings();
     if (!settings.supported || settings.enabled) return;
     await setSchedulerLaunchEnabled(true);
@@ -5137,12 +5443,24 @@ async function registerSchedulerIfReady(trigger: "tenant" | "schedule"): Promise
   }
 }
 
+const schedulerCleanup = idleSchedulerCleanup({
+  launchedByAgent: process.platform === "darwin" && isBackgroundSchedulerLaunch,
+  hasWork: () => store.hasEnabledBackgroundWork(),
+  remove: () => {
+    try {
+      if (process.platform === "darwin" && macosLaunchAgentState() !== "registered") return;
+      removeSchedulerRegistration(undefined, "idle");
+    } catch (error) {
+      console.warn("[scheduler] OS unregistration after schedule removal failed:", error);
+    }
+  },
+});
+app.on("quit", () => schedulerCleanup.quit());
+
 async function unregisterSchedulerIfUnused(): Promise<void> {
+  if (!app.isPackaged || process.platform === "linux") return;
   try {
-    if (await store.hasEnabledBackgroundWork()) return;
-    const settings = await getSchedulerLaunchSettings();
-    if (!settings.supported || !settings.enabled) return;
-    await setSchedulerLaunchEnabled(false);
+    await schedulerCleanup.check();
   } catch (error) {
     console.warn("[scheduler] OS unregistration after schedule removal failed:", error);
   }
@@ -5182,10 +5500,7 @@ function showRunNotification(run: RunRecord): void {
   notification.on("close", release);
   notification.on("click", () => {
     release();
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
-    mainWindow.webContents.send("openadminos:focus-run", run.id);
+    requestMainWindow(`/runs/${encodeURIComponent(run.id)}`);
   });
   notification.show();
 }
@@ -5193,35 +5508,10 @@ function showRunNotification(run: RunRecord): void {
 async function maybeShowRunNotification(run: RunRecord): Promise<void> {
   if (run.trigger === "schedule") {
     const schedule = await store.getAgentSchedule(run.agentSlug);
-    const isFailure = run.status === "failed" || run.status === "cancelled" || run.status === "rejected";
-    const successAllowed = schedule?.notifyOnSuccess ?? true;
-    const failureAllowed = schedule?.notifyOnFailure ?? true;
-    const changeOnly = schedule?.notifyOnChangeOnly ?? false;
-    if (isFailure && !failureAllowed) return;
-    if (!isFailure && !successAllowed) return;
-    if (!isFailure && changeOnly && run.changeState === "unchanged") return;
+    if (!shouldNotifyScheduledRun(run, schedule)) return;
   }
 
   showRunNotification(run);
-}
-
-function notificationBodyForRun(run: RunRecord): string {
-  const statusSuffix =
-    run.changeState === "new"
-      ? "new finding"
-      : run.changeState === "changed"
-        ? "findings changed"
-        : run.changeState === "unchanged"
-          ? "no change"
-          : run.status === "planned" ? "Dry run: not applied" : run.status;
-  const raw = run.error ?? run.summary ?? "";
-  const cleaned = raw
-    .replace(/[`*_#>]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  const excerpt =
-    cleaned.length > 120 ? `${cleaned.slice(0, 117).trim()}...` : cleaned;
-  return excerpt ? `${run.agentSlug} · ${statusSuffix} · ${excerpt}` : `${run.agentSlug} · ${statusSuffix}`;
 }
 
 /**
@@ -5624,49 +5914,6 @@ function validateStartRunOptions(value: unknown): StartRunOptions | undefined {
     };
   }
   return options;
-}
-
-function validateAgentSchedule(value: unknown): AgentScheduleInput | null {
-  if (value === null) return null;
-  if (!isPlainRecord(value)) {
-    throw new Error("agent schedule must be an object or null.");
-  }
-  const intervalSeconds = value.intervalSeconds;
-  if (
-    typeof intervalSeconds !== "number" ||
-    !Number.isFinite(intervalSeconds) ||
-    intervalSeconds < 60 ||
-    intervalSeconds > 31_536_000
-  ) {
-    throw new Error("agent schedule intervalSeconds must be between 60 and 31536000.");
-  }
-  if (typeof value.enabled !== "boolean") {
-    throw new Error("agent schedule enabled must be a boolean.");
-  }
-  const schedule: AgentScheduleInput = {
-    enabled: value.enabled,
-    intervalSeconds,
-  };
-  for (const key of ["notifyOnSuccess", "notifyOnFailure", "notifyOnChangeOnly", "reviewModelDestination"] as const) {
-    if (value[key] !== undefined) {
-      if (typeof value[key] !== "boolean") {
-        throw new Error(`agent schedule ${key} must be a boolean.`);
-      }
-      schedule[key] = value[key];
-    }
-  }
-  if (value.lastScheduledRunAt !== undefined) {
-    const lastScheduledRunAt = requireBoundedString(
-      value.lastScheduledRunAt,
-      "agent schedule lastScheduledRunAt",
-      64,
-    );
-    if (!Number.isFinite(Date.parse(lastScheduledRunAt))) {
-      throw new Error("agent schedule lastScheduledRunAt must be an ISO timestamp.");
-    }
-    schedule.lastScheduledRunAt = lastScheduledRunAt;
-  }
-  return schedule;
 }
 
 function validateAgentTeamsDelivery(value: unknown): AgentTeamsDelivery | null {
@@ -6916,7 +7163,10 @@ function validateResetSelfTrainingInput(value: unknown): ResetSelfTrainingInput 
     throw new Error("Self-training reset input must be an object.");
   }
   return {
-    agentSlug: requireBoundedString(value.agentSlug, "agentSlug", 128),
+    agentSlug: requireAgentSlug(value.agentSlug),
+    ...(value.suggestionId !== undefined
+      ? { suggestionId: requireBoundedString(value.suggestionId, "suggestionId", 256) }
+      : {}),
     ...(value.tenantId !== undefined
       ? { tenantId: requireBoundedString(value.tenantId, "tenantId", 256) }
       : {}),
@@ -6960,19 +7210,23 @@ function navigate(path: string): void {
   mainWindow.webContents.send("openadminos:navigate", path);
 }
 
+const launchMainWindow = mainWindowLauncher({
+  current: () => mainWindow,
+  loading: () => mainWindow ? waitForMainFrame(mainWindow.webContents) : undefined,
+  create: (route, waitForLoad) => createWindow({ show: true, route, waitForLoad }),
+  navigate,
+});
+
 async function openMainWindow(route?: string): Promise<void> {
   showDockForInteractiveSession();
-  const safeRoute = routeHash(route);
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.isLoadingMainFrame()) {
-    try {
-      await mainWindowLoad;
-    } catch {
-      throw new Error("OpenAdminOS could not load its main window. Try again.");
-    }
-  }
-  await showMainWindow(mainWindow,
-    () => createWindow({ show: true, route: safeRoute, waitForLoad: true }),
-    () => { if (safeRoute) navigate(safeRoute); });
+  createMenuBarCompanionForInteractiveLaunch();
+  await launchMainWindow(routeHash(route));
+}
+
+function requestMainWindow(route?: string): void {
+  void openMainWindow(route).catch(() => {
+    dialog.showErrorBox("OpenAdminOS could not open the window", "Try opening OpenAdminOS again. You can find saved runs in Runs.");
+  });
 }
 
 function buildAppMenu(): Menu {
@@ -7240,6 +7494,7 @@ async function createWindow({
       preload: join(currentDir, "preload.cjs"),
       additionalArguments: [
         ...chatDateTimeArguments(),
+        ...(networkRehearsal ? ["--openadminos-network-rehearsal"] : []),
         ...(isDeviceControlCapture ? [captureMacDesktop ? "--openadminos-mac-device-control-capture" : "--openadminos-device-control-capture"] : []),
       ],
       contextIsolation: true,
@@ -7252,7 +7507,8 @@ async function createWindow({
   });
 
   officeWindowMode = officeFullscreen(mainWindow);
-  mainWindow.webContents.on("did-start-loading", () => store.repairChatReceiptsOnReload());
+  // The incomplete-reset window runs without an application store.
+  mainWindow.webContents.on("did-start-loading", () => store?.repairChatReceiptsOnReload());
 
   if (!isScreenshotCaptureLaunch && persistState) {
     attachWindowStatePersistence(mainWindow);
@@ -7284,22 +7540,25 @@ async function createWindow({
   const createdWindow = mainWindow;
   createdWindow.once("closed", () => {
     if (mainWindow === createdWindow) {
+      store?.cancelMfaAccountNames();
+      companionDraft.cancel();
       mainWindow = null;
-      mainWindowLoad = undefined;
     }
   });
   const novaOwnerId = mainWindow.webContents.id;
   const releaseNovaOwner = () => novaWindowSession.release(novaOwnerId, () => { void novaService?.handle({ action: "stop" }); });
   mainWindow.webContents.once("destroyed", releaseNovaOwner);
   mainWindow.webContents.on("render-process-gone", releaseNovaOwner);
+  mainWindow.webContents.on("render-process-gone", () => store?.cancelMfaAccountNames());
   mainWindow.webContents.on("did-start-navigation", ({ isSameDocument, isMainFrame }) => {
     if (!isSameDocument && isMainFrame) {
+      store?.cancelMfaAccountNames();
       novaMainReadyId = undefined;
       releaseNovaOwner();
     }
   });
   const initialRoute = routeHash(route);
-  const loadPromise = mainWindowLoad = app.isPackaged
+  const loadPromise = app.isPackaged
     ? createdWindow.loadFile(join(app.getAppPath(), "dist/index.html"), initialRoute ? { hash: initialRoute } : {})
     : createdWindow.loadURL(initialRoute ? `${devServerUrl}/#${initialRoute}` : devServerUrl);
   if (isIntuneChatSmokeLaunch) void loadPromise.then(runIntuneChatSmoke).catch(failIntuneChatSmoke);
@@ -7585,6 +7844,7 @@ async function createCompanionWindow(): Promise<BrowserWindow> {
     companionWindow?.hide();
   });
   companionWindow.on("closed", () => {
+    companionDraft.cancel();
     companionWindow = null;
   });
   companionWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -7805,7 +8065,7 @@ function finishLocalResetAfterReady(report: LocalResetReport): void {
  * the removal helpers treat any failure as "already removed", and a reset
  * must not report a scheduler as off while it still launches the app.
  */
-function removeSchedulerRegistration(guard: () => void = () => undefined): void {
+function removeSchedulerRegistration(guard: () => void = () => undefined, reason: "reset" | "idle" = "reset"): void {
   if (process.platform === "darwin") {
     removeMacosLaunchAgent(guard);
     const loaded = macosLaunchAgentLoaded();
@@ -7830,6 +8090,9 @@ function removeSchedulerRegistration(guard: () => void = () => undefined): void 
     if (!windowsTaskBelongsToThisAccount(xml === undefined ? undefined : windowsTaskBinary(xml), app.getPath("home"), {
       taskUserId: windowsTaskUserId(xml),
       account,
+      idleSchedulerProgram: reason === "idle" && xml && windowsTaskRunsScheduler(xml, BACKGROUND_SCHEDULER_ARG)
+        ? process.execPath
+        : undefined,
     })) {
       throw new Error(
         `the scheduled task ${WINDOWS_SCHEDULER_TASK} could not be confirmed as this account's (its program or the account it runs as is another), so it was left in place. Check Run As User in Task Scheduler and remove it there if it is yours`,
@@ -8336,6 +8599,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
         throw new Error("Automatic network requests enabled must be a boolean.");
       }
       await store.setAutomaticNetworkRequestsEnabled(enabled);
+      if (!enabled) localSpeech.cancelAutomaticDownload();
       setUpdateChecksEnabled(await store.getAutomaticNetworkRequestsEnabled());
       return store.getAppState();
     }),
@@ -8378,6 +8642,22 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   ipcMain.handle("openadminos:save-first-run-checkpoint", handleTrusted((_event, checkpoint: unknown) => store.saveFirstRunCheckpoint(checkpoint)));
   ipcMain.handle("openadminos:dismiss-sample-data-removed-notice", handleTrusted(() => store.dismissSampleDataRemovedNotice()));
   ipcMain.handle("openadminos:refresh-providers", handleTrusted(() => store.refreshProviders()));
+  ipcMain.handle("openadminos:setup-windows-ai", handleTrusted(event =>
+    store.setupWindowsAi(async action => {
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      if (!parent || parent.isDestroyed()) return false;
+      const install = action === "install";
+      const result = await dialog.showMessageBox(parent, {
+        type: "question", defaultId: 0, cancelId: 0,
+        buttons: ["Cancel", install ? "Install helper" : "Download and prepare"],
+        message: install ? "Install the Windows AI helper?" : "Prepare the Windows language model?",
+        detail: install
+          ? "Windows will install the signed OpenAdminOS Windows AI package for your account and check model support on this PC. This step does not download a model or send a prompt. You can remove the helper separately in Windows Settings → Apps."
+          : "Windows Update may download several GB in the background. Check progress in Windows Update and manage the model in Windows Settings → System → AI components. Prompts stay on this device.",
+      });
+      return result.response === 1;
+    }),
+  ));
   ipcMain.handle(
     "openadminos:recheck-provider",
     handleTrusted((_event, providerId: unknown) => store.recheckProvider(validateProviderId(providerId, "providerId"))),
@@ -8465,9 +8745,11 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     "openadminos:get-provider-destination",
     handleTrusted((_event, providerId: unknown) => store.providerDestination(validateProviderId(providerId))),
   );
+  const modelCatalog = new ModelCatalogUpdates(join(app.getPath("userData"), "local-model-catalog-v1.json"));
   const manageLocalModels = (runtime: LocalModelRuntime) => new LocalModelManagement({
     // The smoke provider list is synthetic. Avoid hardware discovery and model
     // downloads when the renderer asks for local recommendations on startup.
+    catalog: () => modelCatalog.current(),
     endpoint: async () => isSmokeLaunch ? undefined : store.localModelManagementEndpoint(runtime),
     readSpeeds: () => store.getLocalModelSpeeds(runtime),
     saveSpeed: (name, speed) => store.saveLocalModelSpeed(runtime, name, speed),
@@ -8487,10 +8769,17 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   }
   ipcMain.handle("openadminos:get-local-model-recommendations",
     handleTrusted((_event, refresh: unknown, runtime: unknown) => localModelService(runtime).get(refresh === true)));
+  ipcMain.handle("openadminos:refresh-local-model-catalog", handleTrusted(() => {
+    if (isSmokeLaunch || Object.values(localModels).some(service => service.busy)) {
+      throw new Error("Finish any local model downloads and measurements before checking the catalog.");
+    }
+    return modelCatalog.refresh();
+  }));
   ipcMain.handle("openadminos:start-local-model-action",
-    handleTrusted((_event, ref: unknown, action: unknown, runtime: unknown) => {
+    handleTrusted((_event, ref: unknown, action: unknown, runtime: unknown, version: unknown) => {
+      if (modelCatalog.busy) throw new Error("Wait for the catalog check to finish, then try again.");
       if (action !== "download" && action !== "measure") throw new Error("Choose Download or Measure speed.");
-      localModelService(runtime).start(requireBoundedString(ref, "catalog model", 256), action);
+      localModelService(runtime).start(requireBoundedString(ref, "catalog model", 256), action, version);
     }));
   ipcMain.handle("openadminos:cancel-local-model-action",
     handleTrusted((_event, ref: unknown, runtime: unknown) => localModelService(runtime).cancel(requireBoundedString(ref, "catalog model", 256))));
@@ -8508,6 +8797,11 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     handleTrusted((_event, conversationId: unknown, content: unknown, selection: unknown) =>
       store.prepareRunEvidenceConsent(requireBoundedString(conversationId, "conversationId", 128),
         requireBoundedString(content, "content", 20_000), parseRunSelection(selection))),
+  );
+  ipcMain.handle(
+    "openadminos:open-run-conversation",
+    handleTrusted((_event, runId: unknown) =>
+      store.openRunConversation(requireBoundedString(runId, "runId", 128))),
   );
   ipcMain.handle(
     "openadminos:preview-run-evidence",
@@ -8529,6 +8823,18 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     }
     return sender;
   };
+  ipcMain.handle("openadminos:open-companion-draft", handleTrusted((event, scope: unknown, content: unknown) => {
+    if (chatWindow(event) !== companionWindow?.webContents) throw new Error("Open the menu bar to transfer a question.");
+    return companionDraft.open(scope, content);
+  }));
+  ipcMain.handle("openadminos:take-companion-draft", handleTrusted((event, id: unknown, scope: unknown) => {
+    if (chatWindow(event) !== mainWindow?.webContents) throw new Error("Open Chat in the main window.");
+    return companionDraft.take(id, scope);
+  }));
+  ipcMain.handle("openadminos:finish-companion-draft", handleTrusted((event, id: unknown, placed: unknown) => {
+    if (chatWindow(event) !== mainWindow?.webContents) throw new Error("Open Chat in the main window.");
+    companionDraft.finish(id, placed);
+  }));
   // Both IPC contracts share the same reservation, conversation lock and journal.
   const startWindowChat = (event: IpcMainInvokeEvent, input: unknown, streamId?: string) => {
     const sender = chatWindow(event);
@@ -8666,9 +8972,16 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     ),
   );
   const whisperBinary = process.platform === "win32" ? "whisper-server.exe" : "whisper-server";
-  const localSpeech = new LocalSpeech(join(app.getPath("userData"), "nova-speech"), app.isPackaged
-    ? join(process.resourcesPath, "native", "nova-speech", whisperBinary)
-    : join(app.getAppPath(), "build", "nova-speech", whisperBinary));
+  const builtSpeech = (name: string) => app.isPackaged
+    ? join(process.resourcesPath, "native", name) : join(app.getAppPath(), "build", name);
+  const vadModel = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"), "native", "nova-vad", "silero_vad.onnx");
+  const localSpeech = new LocalSpeech({
+    locales: [app.getSystemLocale(), app.getLocale()],
+    directory: join(app.getPath("userData"), "nova-speech"),
+    whisper: join(builtSpeech("nova-speech"), whisperBinary),
+    asr: builtSpeech("nova-asr"),
+    vad: vadModel,
+  }, { automaticNetworkRequests: () => store.getAutomaticNetworkRequestsEnabled() });
   app.once("will-quit", () => localSpeech.stop());
   process.once("exit", () => localSpeech.stop());
   const nova = novaService = new NovaService(
@@ -8684,11 +8997,10 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       model: (...args) => store.novaPublicModel(...args),
     },
     localSpeech,
-    join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"), "native", "nova-vad", "silero_vad.onnx"),
+    vadModel,
   );
   const executable = callCaptureExecutable(process.resourcesPath, app.isPackaged, app.getAppPath());
   if (executable) {
-    const vadModel = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"), "native", "nova-vad", "silero_vad.onnx");
     novaCall = new NovaCallSession({
       context: () => store.novaCallContext(),
       capture: (onState, onPcm) => new CallCapture({ executable, onState, onPcm }),
@@ -8844,9 +9156,31 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   }
   ipcMain.handle("openadminos:nova-screen", handleTrusted((event, request: import("@openadminos/agent-sdk").NovaScreenRequest) =>
     novaScreen(event.sender, request)));
+  let dictation: AbortController | undefined;
+  ipcMain.handle("openadminos:cancel-dictation", handleTrusted(event => {
+    if (event.sender === mainWindow?.webContents) dictation?.abort();
+  }));
+  ipcMain.handle("openadminos:dictate", handleTrusted(async (event, audio: unknown): Promise<import("@openadminos/agent-sdk").DictationResult> => {
+    if (event.sender !== mainWindow?.webContents) throw new Error("Open the main OpenAdminOS window to dictate.");
+    // One minute of 16-bit mono at 16 kHz, plus the WAV header and one capture batch.
+    if (!(audio instanceof Uint8Array) || audio.byteLength > 44 + 32_000 * 61) throw new Error("The recording is too long. Dictate at most one minute at a time.");
+    dictation?.abort();
+    const current = dictation = new AbortController();
+    const cancel = () => current.abort();
+    event.sender.once("destroyed", cancel);
+    try {
+      const { text } = await localSpeech.dictate(audio, current.signal, language => {
+        if (!current.signal.aborted) event.sender.send("openadminos:dictation-download", language);
+      });
+      return { text };
+    } finally {
+      event.sender.removeListener("destroyed", cancel);
+      if (dictation === current) dictation = undefined;
+    }
+  }));
   ipcMain.handle("openadminos:nova", handleTrusted((event, input: import("@openadminos/agent-sdk").NovaRequest, streamId?: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Nova request is missing.");
-    if (event.sender === novaBubble?.webContents && ["configure", "decide-action", "speech-cancel", "speech-configure", "speech-preferences"].includes(input.action))
+    if (event.sender === novaBubble?.webContents && ["configure", "decide-action", "speech-remove", "speech-cancel", "speech-configure", "speech-preferences"].includes(input.action))
       throw new Error("Open the main OpenAdminOS window to manage voice settings, cancel a model download or review a proposed action.");
     const safeStreamId = streamId === undefined ? undefined : requireBoundedString(streamId, "Nova streamId", 128);
     const id = event.sender.id;
@@ -8854,7 +9188,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       novaWindowSession.release(id, () => { void nova.handle(input); });
       return {};
     }
-    if (!["status", "check", "configure", "speech-status", "speech-install", "speech-cancel", "speech-configure", "speech-preferences"].includes(input.action) && novaWindowSession.owner !== id)
+    if (!["status", "check", "configure", "speech-status", "speech-install", "speech-remove", "speech-cancel", "speech-configure", "speech-preferences"].includes(input.action) && novaWindowSession.owner !== id)
       throw new Error("Start Nova in this window before continuing.");
     if (input.action === "speech-configure" || input.action === "speech-install") stopNovaCall("context-changed");
     return nova.handle(input, activity => {
@@ -9855,6 +10189,13 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   ipcMain.handle("openadminos:get-run", handleTrusted((_event, id: unknown) =>
     store.getRun(requireBoundedString(id, "runId", 128)),
   ));
+  ipcMain.handle("openadminos:mfa-account-names", handleTrusted((event, runId: unknown) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error("Open the MFA gap audit in the main window.");
+    }
+    if (runId === null) return store.cancelMfaAccountNames();
+    return store.resolveMfaAccountNames(requireBoundedString(runId, "runId", 128));
+  }));
   ipcMain.handle(
     "openadminos:confirm-run",
     handleTrusted((_event, runId: unknown, phrase: unknown) =>
@@ -9876,6 +10217,17 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   );
   ipcMain.handle("openadminos:mark-run-reviewed", handleTrusted((_event, runId: unknown) =>
     store.markRunReviewed(requireBoundedString(runId, "runId", 128)),
+  ));
+  ipcMain.handle("openadminos:list-incident-notes", handleTrusted((_event, scope: unknown) =>
+    store.listIncidentNotes(requireBoundedString(scope, "scope", 2048)),
+  ));
+  ipcMain.handle("openadminos:save-incident-note", handleTrusted((_event, scope: unknown, runId: unknown, note: unknown, revision: unknown) =>
+    store.saveIncidentNote(requireBoundedString(scope, "scope", 2048), requireBoundedString(runId, "runId", 128),
+      note === null ? null : requireBoundedString(note, "note", 2000),
+      revision === undefined ? undefined : requireBoundedString(revision, "revision", 64)),
+  ));
+  ipcMain.handle("openadminos:review-run-delivery", handleTrusted((_event, runId: unknown, stepId: unknown) =>
+    store.reviewRunDelivery(requireBoundedString(runId, "runId", 128), requireBoundedString(stepId, "stepId", 128)),
   ));
   ipcMain.handle("openadminos:cancel-run", handleTrusted((_event, runId: unknown) =>
     store.cancelRun(requireBoundedString(runId, "runId", 128)),
@@ -10115,6 +10467,16 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       ),
     ),
   );
+  if (networkRehearsal) {
+    ipcMain.handle("openadminos:network-rehearsal", handleTrusted((_event, action: unknown) =>
+      rehearseLocally(join(app.getPath("userData"), "network-rehearsal.sqlite"), action)));
+  }
+  ipcMain.handle("openadminos:review-device-check", handleTrusted((_event, request: unknown) =>
+    store.reviewDeviceCheck(request)));
+  ipcMain.handle("openadminos:save-device-check", handleTrusted((_event, request: unknown, fingerprint: unknown) =>
+    store.saveDeviceCheck(request, fingerprint)));
+  ipcMain.handle("openadminos:dismiss-schedule-suggestion", handleTrusted((_event, runId: unknown) =>
+    store.dismissScheduleSuggestion(requireBoundedString(runId, "runId", 256))));
   ipcMain.handle(
     "openadminos:save-agent-draft",
     handleTrusted((_event, yamlSource: unknown) =>
@@ -10350,50 +10712,44 @@ if (!gotLock) {
       }
     }
     if (!localResetYielding) installSecurityGuards();
+    // Finder can reactivate an existing scheduler process without launching
+    // a second instance. Listen as soon as Electron is ready, before recovery.
+    app.on("activate", () => void handleLaunchRequest(false, false));
   });
 
-  app.on("second-instance", async (_event, argv) => {
-    await readyForWindows;
-    if (localResetYielding) return;
+  app.on("second-instance", (_event, argv) =>
+    void handleLaunchRequest(argv.includes(BACKGROUND_SCHEDULER_ARG), argv.includes(MENU_BAR_ARG)));
+
+  async function handleLaunchRequest(background: boolean, menuBar: boolean): Promise<void> {
+    if (!await waitForStartup(background) || localResetYielding) return;
     if (localResetReport?.status === "incomplete") {
-      if (argv.includes(BACKGROUND_SCHEDULER_ARG)) return;
+      if (background) return;
       if (mainWindow && !mainWindow.isDestroyed()) {
         showDockForInteractiveSession();
+        if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();
         mainWindow.focus();
       }
       return;
     }
-    if (argv.includes(BACKGROUND_SCHEDULER_ARG)) {
+    if (background) {
       if (localResetRequested) return;
       void store?.fireDueSchedules();
       void store?.fireDueNovaFollowUps();
       void store?.refreshDueGraphCaches();
       return;
     }
-    if (argv.includes(MENU_BAR_ARG)) {
+    if (menuBar) {
       createMenuBarCompanion();
       void toggleCompanionWindow();
       return;
     }
 
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      showDockForInteractiveSession();
-      createMenuBarCompanionForInteractiveLaunch();
-      void createWindow({ show: true });
-      return;
-    }
+    requestMainWindow();
+  }
 
-    showDockForInteractiveSession();
-    createMenuBarCompanionForInteractiveLaunch();
-    if (mainWindow.isMinimized()) {
-      mainWindow.restore();
-    }
-    mainWindow.show();
-    mainWindow.focus();
-  });
-
-  void readyForWindows.then(async () => {
+  let startupFile: StartupFile | undefined;
+  const initializing = readyForWindows.then(async () => {
     debugStartupLog("app ready");
     chatDateTimeLocale.locale = supportedChatLocale(app.getLocale()) ?? "en-US";
     // In dev the app runs from the unsigned `electron` binary, so macOS
@@ -10422,7 +10778,7 @@ if (!gotLock) {
       // Nothing else runs in this mode, so closing the window quits, on macOS too.
       app.on("window-all-closed", () => app.quit());
       // No window state is saved: the temporary profile is removed on the way out.
-      void createWindow({ show: true, route: LOCAL_RESET_INCOMPLETE_ROUTE, persistState: false });
+      await createWindow({ show: true, route: LOCAL_RESET_INCOMPLETE_ROUTE, persistState: false });
       return;
     }
     if (localResetReport?.status === "completed") finishLocalResetAfterReady(localResetReport);
@@ -10496,6 +10852,7 @@ if (!gotLock) {
     });
 
     const settingsCaptureGraph = isRbacCapture && isHardenerSettingsCapture ? await hardenerCaptureGraph() : undefined;
+    startupFile = "openadminos.db";
     store = new AppStateStore({
       filePath: join(userDataDir, "state.json"),
       chatDateTimeLocale,
@@ -10541,6 +10898,8 @@ if (!gotLock) {
         void maybeShowRunNotification(run);
       },
       onStateChanged: (info) => {
+        if (info.reason === ONE_TIME_SCHEDULE_CONSUMED) void unregisterSchedulerIfUnused();
+        if (info.reason === "agent-schedule-changed") schedulerCleanup.keep();
         mainWindow?.webContents.send("openadminos:app-state-changed", info);
         sendNovaWindowEvent(novaBubble, info.reason);
         if (info.reason === TENANT_CLOSING_REASON) {
@@ -10584,33 +10943,35 @@ if (!gotLock) {
     });
     // Installed before any await, so no scheduler signal can fire a schedule kept as running elsewhere.
     installSchedulePlacements(userDataDir);
-    await store.removeLegacyTelemetryState().catch((error) =>
-      console.warn("[upgrade] removing legacy telemetry state failed", error),
+    startupFile = "state.json";
+    await store.removeLegacyTelemetryState().catch(() =>
+      console.warn("[upgrade] removing legacy telemetry state failed"),
     );
     // The policy's provider, model and registration are in state before the window reads it.
-    await store.applyManagedPolicy().catch((error) =>
-      console.error("[policy] applying the IT policy file failed", error),
+    await store.applyManagedPolicy().catch(() =>
+      console.error("[policy] applying the IT policy file failed"),
     );
     // A disconnect whose cleanup did not finish resumes first, before any
     // scheduler, Agent Team tick, gateway or delivery worker starts.
-    await store.resumeTenantCleanups().catch((error) =>
-      console.warn("[tenant-lifecycle] resuming cleanup failed", error),
+    await store.resumeTenantCleanups().catch(() =>
+      console.warn("[tenant-lifecycle] resuming cleanup failed"),
     );
     // Pilot mode was removed: a sample tenant from an earlier version is
     // removed once, with its runs, conversations, cache and organization.
-    await store.removeLegacySampleData().catch((error) =>
-      console.warn("[upgrade] removing the sample data failed", error),
+    await store.removeLegacySampleData().catch(() =>
+      console.warn("[upgrade] removing the sample data failed"),
     );
     await store.recoverInterruptedRuns();
+    startupFile = "openadminos.db";
     store.recoverInterruptedChat();
+    startupFile = "state.json";
     applySandboxedCodeEnabled(await store.getSandboxedCodeEnabled());
+    startupFile = undefined;
     registerIpcHandlers(readDevicePolicy);
     if (!isScreenshotCaptureLaunch) void registerNovaKey(true).catch(error => console.warn("[nova] Could not report shortcut startup status", error));
     void startEnterprise(userDataDir).catch((error: unknown) => {
       console.error("[enterprise] team features could not be checked, they stay off", error);
     });
-    void store.processPendingRunDeliveries();
-    debugStartupLog("registered ipc handlers");
     void store.processPendingRunDeliveries();
     void store.machinesService.start().catch(() => {
       console.error("[machines] Could not load the saved machine settings. Open Machine Settings to retry.");
@@ -10653,10 +11014,7 @@ if (!gotLock) {
           : isReportIssueSmokeLaunch
             ? "/chat"
             : undefined;
-        void createWindow({
-          show: true,
-          ...(smokeRoute ? { route: smokeRoute } : {}),
-        });
+        await launchMainWindow(smokeRoute, "startup");
         debugStartupLog("created main window");
       }
     }
@@ -10742,19 +11100,23 @@ if (!gotLock) {
       if (elapsed < FOCUS_REFRESH_THRESHOLD_MS) return;
       void refreshRegistryInBackground("focus");
     });
+  });
 
-    app.on("activate", () => {
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        showDockForInteractiveSession();
-        createMenuBarCompanionForInteractiveLaunch();
-        void createWindow({ show: true });
-      } else {
-        showDockForInteractiveSession();
-        createMenuBarCompanionForInteractiveLaunch();
-        mainWindow.show();
-        mainWindow.focus();
+  const waitForStartup = desktopStartup(initializing, !isBackgroundSchedulerLaunch, (error, interactive) => {
+    const message = startupFailureMessage(startupFile, error);
+    console.error("[startup]", message);
+    try {
+      // An unattended scheduler wake must never block on a modal dialog.
+      if (interactive) {
+        const title = "OpenAdminOS could not start";
+        const notice = startupFile ? `${message}\n\n${app.getPath("userData")}` : message;
+        if (app.isReady()) dialog.showErrorBox(title, notice);
+        else showNoticeBeforeReady(title, notice);
       }
-    });
+    } finally {
+      app.releaseSingleInstanceLock();
+      app.exit(1);
+    }
   });
 }
 

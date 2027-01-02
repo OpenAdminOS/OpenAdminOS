@@ -4,6 +4,7 @@ import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { Nova } from "./Nova";
+import { AppShell } from "../components/AppShell";
 import { createMockAppState, makeMockBridge, mockProviders, renderRoute, renderWithAppState } from "../test/test-utils";
 import { openNovaPanel, openNovaShortcut } from "../shared/nova-panel";
 
@@ -11,6 +12,83 @@ async function openNovaForTest() {
   act(openNovaPanel);
   await screen.findByText(/Contoso IT/);
 }
+
+it("focuses the panel on launch, exits full screen before closing and returns to the launcher", async () => {
+  const user = userEvent.setup();
+  const bridge = makeMockBridge();
+  renderWithAppState(<><button onClick={openNovaPanel}>Voice</button><Nova /></>, { bridge });
+  const launcher = screen.getByRole("button", { name: "Voice" });
+  await user.click(launcher);
+  const panel = screen.getByRole("region", { name: "Nova voice assistant" });
+  expect(panel).toHaveFocus();
+  await user.tab();
+  const expand = screen.getByRole("button", { name: "Full screen" });
+  expect(expand).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(panel).toHaveAttribute("aria-modal", "true");
+  await user.keyboard("{Escape}");
+  expect(panel).not.toHaveAttribute("aria-modal");
+  expect(expand).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(panel).not.toBeInTheDocument();
+  expect(launcher).toHaveFocus();
+  await user.keyboard("{Alt>}v{/Alt}");
+  expect(screen.getByRole("region", { name: "Nova voice assistant" })).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "Full screen" }));
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(launcher).toHaveFocus();
+  await user.click(launcher);
+  expect(screen.getByRole("region", { name: "Nova voice assistant" })).toHaveFocus();
+  expect(bridge.nova).not.toHaveBeenCalledWith(expect.objectContaining({ action: "start" }));
+});
+
+it("takes focus after palette dismissal and leaves Escape to the topmost dialog", async () => {
+  const user = userEvent.setup();
+  renderWithAppState(<AppShell><button>Start here</button></AppShell>, { route: "/chat" });
+  const launcher = screen.getByRole("button", { name: "Start here" });
+  launcher.focus();
+  await user.keyboard("{Control>}k{/Control}");
+  const search = await screen.findByRole("combobox", { name: "Search commands, agents, or pages" });
+  await waitFor(() => expect(search).toHaveFocus());
+  await user.keyboard("Open Voice{Enter}");
+  const panel = await screen.findByRole("region", { name: "Nova voice assistant" });
+  await waitFor(() => expect(panel).toHaveFocus());
+  await user.keyboard("{Control>}k{/Control}");
+  const nextSearch = await screen.findByRole("combobox", { name: "Search commands, agents, or pages" });
+  await waitFor(() => expect(nextSearch).toHaveFocus());
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(panel).toHaveFocus());
+  await user.keyboard("{Escape}");
+  expect(launcher).toHaveFocus();
+});
+
+it("uses the first Escape to stop a live session without approving its pending action", async () => {
+  const user = userEvent.setup();
+  const bridge = makeMockBridge({
+    nova: vi.fn(async request => {
+      if (request.action === "start") return { sessionId: "typed" };
+      if (request.action === "answer") return {
+        text: "Review before sending.",
+        pendingAction: { id: "request", kind: "send" as const, title: "Send report", target: "Team channel", body: "Device count" },
+      };
+      return {};
+    }),
+  });
+  renderWithAppState(<Nova />, { bridge });
+  await openNovaForTest();
+  await user.click(screen.getByRole("button", { name: "Full screen" }));
+  await user.type(screen.getByRole("textbox", { name: "Type a question" }), "Send the report{Enter}");
+  const confirm = await screen.findByRole("button", { name: "Confirm send" });
+  confirm.focus();
+  vi.mocked(bridge.nova).mockClear();
+  await user.keyboard("{Escape}");
+  expect(bridge.nova).toHaveBeenCalledWith({ action: "stop" });
+  expect(bridge.nova).not.toHaveBeenCalledWith(expect.objectContaining({ action: "decide-action" }), expect.anything());
+  expect(confirm).not.toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "Nova voice assistant" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("button", { name: "Full screen" })).toHaveFocus();
+});
 
 it.each(["openai", "local"] as const)("discloses paired reasoning in %s voice mode", async mode => {
   const { effective } = await makeMockBridge().novaProfile({ action: "get" });
@@ -936,6 +1014,8 @@ it("plays queued audio before handing just the unsynthesized remainder to the sy
 async function startHandsFreeFixture(options: {
   bubble?: boolean;
   hold?: boolean;
+  hostedReasoning?: boolean;
+  systemVoice?: boolean;
   transcribe?: () => Promise<{ text: string }>;
 } = {}) {
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
@@ -965,15 +1045,17 @@ async function startHandsFreeFixture(options: {
   const bridge = makeMockBridge({
     nova: vi.fn(async (request, _activity, onAudio) => {
       if (request.action === "speech-status") return { speech: {
-        source: "builtin", model: "small", selectedModel: "small", gpuAccelerated: false,
-        available: true, ready: true, totalBytes: 0,
+        source: "builtin", model: "tinyasr", language: "auto", autoDownloadLanguages: false, gpuAccelerated: false,
+        available: true, ready: true, unusedBytes: 0, packs: [],
+        voice: { installed: true, bytes: 0, repairNeeded: false }, turbo: { installed: false, bytes: 0, repairNeeded: false },
         preferences: { interaction: options.hold ? "hold-to-talk" : "hands-free", silenceMs: 800, idleSeconds: 120, showTimings: false },
-      } as const };
+      } satisfies import("@openadminos/agent-sdk").NovaSpeechStatus };
       if (request.action === "vad") return { speechProbabilities: request.frames.map((frame: Float32Array) => frame[0] ?? 0) };
       if (request.action === "start") return { sessionId: "hands-free" };
       if (request.action === "transcribe") return options.transcribe ? options.transcribe() : { text: "What can you do?" };
       if (request.action === "answer") return { text: "I can help." };
       if (request.action === "speak") {
+        if (options.systemVoice) return { speechLanguage: "en", systemVoice: true };
         onAudio?.(new Uint8Array([1, 2, 3]));
         return {};
       }
@@ -982,12 +1064,35 @@ async function startHandsFreeFixture(options: {
   });
   const { effective } = await bridge.novaProfile({ action: "get" });
   const fixtureState = createMockAppState({ novaProfile: { ...effective, voiceMode: "local" } });
+  if (options.hostedReasoning) fixtureState.providers = fixtureState.providers.map(provider =>
+    provider.id === fixtureState.activeProviderId ? { ...provider, isLocal: false } : provider);
   vi.mocked(bridge.getAppState).mockResolvedValue(fixtureState);
   renderRoute(<Nova bubble={options.bubble} />, { bridge, route: "/cache", path: "/cache" });
   if (!options.bubble) await openNovaForTest();
-  await screen.findByText("Models are installed on this device.");
+  await screen.findByText("Speech recognition is ready");
   return { bridge, track, getUserMedia, send, play, pause };
 }
+
+it("asks before on-device speech uses a hosted reasoning provider", async () => {
+  const { bridge, getUserMedia } = await startHandsFreeFixture({ hostedReasoning: true });
+  expect(screen.getByRole("button", { name: "Start Nova" })).toBeDisabled();
+  const consent = screen.getByRole("checkbox", { name: /for this session.*Audio stays on this device/ });
+  await act(async () => consent.click());
+  await act(async () => screen.getByRole("button", { name: "Start Nova" }).click());
+  await screen.findByText("Microphone live");
+  expect(getUserMedia).toHaveBeenCalledOnce();
+  expect(bridge.nova).toHaveBeenCalledWith(expect.objectContaining({ action: "start", mode: "local", consent: true }));
+});
+
+it("shows the answer and says how to hear it when the device has no voice", async () => {
+  vi.stubGlobal("speechSynthesis", { getVoices: () => [], cancel: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  const { send } = await startHandsFreeFixture({ systemVoice: true });
+  await act(async () => screen.getByRole("button", { name: "Start Nova" }).click());
+  await send(0.95, 8);
+  await send(0, 25);
+  expect(await screen.findByText(/no English system voice/, {}, { timeout: 4000 })).toBeVisible();
+  expect(screen.getAllByText("I can help.")[0]).toBeVisible();
+});
 
 it("releases the hands-free microphone after two minutes without speech", async () => {
   const { track } = await startHandsFreeFixture();

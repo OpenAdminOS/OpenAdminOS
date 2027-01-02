@@ -331,6 +331,32 @@ describe("Intune Chat read-only tools", () => {
     }
   });
 
+  it("graph_get omits an oversized record instead of exposing partial JSON in a preview", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-chat-tools-"));
+    const store = seededStore(dir, 0);
+    try {
+      const record = { isMfaRegistered: false, ...Object.fromEntries(
+        Array.from({ length: 32 }, (_, i) => ["field" + i, "x".repeat(800)]),
+      ) };
+      for (const [path, response] of [
+        ["/reports/authenticationMethods/userRegistrationDetails", { value: [record] }],
+        ["/policies/authenticationMethodsPolicy", record],
+      ] as const) {
+        const ctx = toolContext(store, { graphForScopes: async () => ({
+          async listManagedDevices() { return []; },
+          async retireManagedDevice() { throw new Error("write should not run"); },
+          async request() { return response; },
+        }) });
+        const execution = await executeIntuneChatTool(ctx, "graph_get", { path });
+        assert.equal(execution.trace.error, undefined);
+        assert.equal(execution.trace.graphSource?.rows, 0);
+        assert.equal(execution.trace.graphSource?.truncated, true);
+        assert.match(execution.trace.resultSummary, /fewer fields/);
+        assert.doesNotMatch(JSON.stringify(execution.result), /isMfaRegistered|valuePreview/);
+      }
+    } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
   it("graph_get omits $top on endpoints that reject it", async () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-chat-tools-"));
     const store = seededStore(dir, 1);

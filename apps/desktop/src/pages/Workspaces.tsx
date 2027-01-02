@@ -141,6 +141,7 @@ export default function Workspaces({
     if (!detail) return [];
     return conversations.filter(
       (conversation) =>
+        !conversation.unverifiedOwner &&
         conversation.scopeKind !== "multi-tenant" &&
         (!conversation.tenantId || conversation.tenantId === detail.tenantId),
     );
@@ -372,8 +373,8 @@ export default function Workspaces({
               <Button size="sm" variant="ghost" onClick={() => void handleArchive()}>
                 Archive
               </Button>
-              <Button size="sm" variant="danger" onClick={() => setDeleteOpen(true)}>
-                Delete
+              <Button size="sm" variant="ghost" onClick={() => setDeleteOpen(true)}>
+                <span className="text-[var(--color-danger)]">Delete</span>
               </Button>
             </div>
           )}
@@ -621,7 +622,7 @@ function LinkPicker({
       <Select
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="min-w-0 flex-1 rounded-md bg-[var(--color-bg-raised)] px-2 text-sm text-[var(--color-text-soft)] outline-none ring-1 ring-[var(--color-border-soft)] focus:ring-[var(--color-accent)]"
+        className="min-w-0 flex-1"
         aria-label={`Link ${label}`}
       >
         <option value="">Link {label.toLowerCase()}</option>

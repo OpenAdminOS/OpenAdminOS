@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Route, Routes } from "react-router";
+import { Route, Routes, useLocation, useNavigate } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import Changes from "./Changes";
@@ -825,6 +825,86 @@ describe("Changes page", () => {
     ).toBeInTheDocument();
   });
 
+  it.each(["Close", "Escape", "Back"])(
+    "dismisses the timeline drawer with one %s and keeps the filters",
+    async (action) => {
+      const user = userEvent.setup();
+      function HistoryControls() {
+        const navigate = useNavigate();
+        const location = useLocation();
+        return (
+          <>
+            <output data-testid="search">{location.search}</output>
+            <button onClick={() => navigate(-1)}>Back</button>
+          </>
+        );
+      }
+
+      renderRoute(
+        <>
+          <HistoryControls />
+          <Changes />
+        </>,
+        {
+          path: "/changes",
+          route: "/changes?view=timeline",
+          bridge: makeTimelineBridge([modifiedEntry]),
+        },
+      );
+      await screen.findByText("Device restriction policy");
+      await user.selectOptions(screen.getByLabelText("Resource"), "deviceConfigurations");
+      await user.click(await screen.findByText("Device restriction policy"));
+      const dialog = await screen.findByRole("dialog", { name: "Device restriction policy" });
+      expect(screen.getByTestId("search")).toHaveTextContent(
+        `?view=timeline&change=${encodeURIComponent(modifiedEntry.id)}`,
+      );
+      if (action === "Escape") await user.keyboard("{Escape}");
+      else if (action === "Back") await user.click(screen.getByRole("button", { name: "Back" }));
+      else await user.click(within(dialog).getByRole("button", { name: "Close drawer" }));
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.getByTestId("search")).toHaveTextContent(/^\?view=timeline$/);
+      expect(screen.getByLabelText("Resource")).toHaveValue("deviceConfigurations");
+    },
+  );
+
+  it("opens a linked timeline entry once loaded and closes on the first Escape", async () => {
+    const user = userEvent.setup();
+    renderRoute(<Changes />, {
+      path: "/changes",
+      route: `/changes?change=${encodeURIComponent(modifiedEntry.id)}`,
+      bridge: makeTimelineBridge([modifiedEntry]),
+    });
+
+    await screen.findByRole("dialog", { name: "Device restriction policy" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("expands before and after independently and identifies each value by its path", async () => {
+    const user = userEvent.setup();
+    const before = "a".repeat(220);
+    const after = "b".repeat(220);
+    renderRoute(<Changes />, {
+      path: "/changes",
+      route: "/changes",
+      bridge: makeTimelineBridge([modifiedEntry], {
+        getDriftEntryDetail: async () => ({
+          summary: "One field changed.",
+          changes: [{ path: "settings.policy", kind: "changed", before, after }],
+        }),
+      }),
+    });
+    await user.click((await screen.findByText("Device restriction policy")).closest("button")!);
+    const expand = await screen.findByRole("button", { name: "Expand before value for settings.policy" });
+    await user.click(expand);
+    expect(screen.getByText(before)).toBeVisible();
+    expect(screen.queryByText(after)).toBeNull();
+    expect(screen.getByRole("button", { name: "Expand after value for settings.policy" })).toHaveAttribute("aria-expanded", "false");
+    await user.click(screen.getByRole("button", { name: "Collapse before value for settings.policy" }));
+    expect(screen.queryByText(before)).toBeNull();
+  });
+
   it("opens the detail pane and shows field changes", async () => {
     const user = userEvent.setup();
     const getDriftEntryDetail = vi.fn(async (): Promise<DriftEntryDetail> => ({
@@ -886,7 +966,12 @@ describe("Changes page", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("group-old")).toBeInTheDocument();
     expect(screen.getByText("group-new")).toBeInTheDocument();
-    expect(screen.getByText("settings.passwordRequired")).toBeInTheDocument();
+    const fieldChanges = screen.getByRole("list", { name: "Field-level changes" });
+    const passwordChange = within(fieldChanges).getByRole("heading", {
+      name: "settings.passwordRequired",
+    }).closest("li")!;
+    expect(within(passwordChange).getByText("Before").nextElementSibling).toHaveTextContent("false");
+    expect(within(passwordChange).getByText("After").nextElementSibling).toHaveTextContent("true");
     expect(screen.getByText("History (2)")).toBeInTheDocument();
     await user.click(
       screen.getByRole("button", { name: "Pin change to workspace" }),

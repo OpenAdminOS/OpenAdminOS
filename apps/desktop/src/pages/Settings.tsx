@@ -96,6 +96,7 @@ import {
   modelTrustNote,
   promptsGoTo,
   providerDataLocationDetail,
+  SETTINGS_ITEMS,
   SETTINGS_SECTIONS,
   TRADEMARK_NOTICE,
   SETTINGS_SECTIONS_MOVED_TO_CONNECTIONS,
@@ -106,7 +107,7 @@ import {
   userFacingErrorReason,
   type SettingsSectionId,
 } from "../copy";
-import { isLocalModelProvider, LocalModelRecommendations } from "./LocalModelRecommendations";
+import { isLocalModelProvider, LocalModelBrowser, LocalModelRecommendations } from "./LocalModelRecommendations";
 import { DataSettingsSection } from "./Cache";
 import { NovaSettingsSection, showCallAssistSetting } from "./NovaSettingsSection";
 import { MachinesSettings } from "./MachinesSettings";
@@ -156,7 +157,7 @@ function scrollWithinSettings(
   const rootRect = root.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
   const centeredOffset = block === "center"
-    ? (root.clientHeight - targetRect.height) / 2
+    ? Math.max(20, (root.clientHeight - targetRect.height) / 2)
     : 20;
   const top = Math.max(
     0,
@@ -208,6 +209,9 @@ export default function Settings() {
     await refresh();
   }, [refresh]);
   const settingsSections = SETTINGS_SECTIONS;
+  const [browseRuntime, setBrowseRuntime] = useState<ProviderId>();
+  const localRuntimes = state.providers.filter(isLocalModelProvider);
+  const browsing = localRuntimes.find(provider => provider.id === browseRuntime);
 
   useEffect(() => {
     if (SETTINGS_SECTIONS.some((entry) => entry.id === sectionParam)) {
@@ -247,18 +251,33 @@ export default function Settings() {
   }, [settingsQuery]);
 
   const showPolicyAnchor = location.hash === "#it-policy" && Boolean(state.managedPolicy);
+  const targetId = searchParams.get("target");
   useEffect(() => {
     if (!SETTINGS_SECTIONS.some((entry) => entry.id === sectionParam)) return;
     const root = scrollRootRef.current;
     if (!root) return;
+    // A previous search can hide the destination of a sidebar or palette selection.
+    setSettingsQuery("");
     let frame = 0;
     let focused = false;
+    let lastScrollTop: number | undefined;
+    let highlighted: HTMLElement | null = null;
+    let highlightTimer = 0;
     const applyScroll = () => {
+      // Let the admin scroll away even if an earlier section is still loading.
+      if (lastScrollTop !== undefined && root.scrollTop !== lastScrollTop) return;
       const heading = document.getElementById(`settings-heading-${sectionParam}`);
       if (!(heading instanceof HTMLElement)) return;
+      const row = targetId ? document.getElementById(`setting-${targetId}`) : null;
       const policyAnchor = showPolicyAnchor ? document.getElementById("it-policy") : null;
-      const sectionElement = policyAnchor ?? heading.closest<HTMLElement>("[data-settings-section]") ?? heading;
-      scrollWithinSettings(root, sectionElement);
+      const destination = row ?? policyAnchor ?? heading.closest<HTMLElement>("[data-settings-section]") ?? heading;
+      scrollWithinSettings(root, destination, row ? "center" : "start");
+      lastScrollTop = root.scrollTop;
+      if (row && !highlighted) {
+        highlighted = row;
+        row.dataset.highlighted = "true";
+        highlightTimer = window.setTimeout(() => delete row.dataset.highlighted, 1800);
+      }
       // Focus moves to the section once, and never away from a field the
       // admin is already using, such as the settings search.
       // A deliberate choice (a search result or a section in the list)
@@ -267,7 +286,7 @@ export default function Settings() {
         document.activeElement instanceof HTMLElement &&
         document.activeElement !== document.body &&
         !root.contains(document.activeElement);
-      const focusTarget = policyAnchor?.querySelector<HTMLElement>("h2") ?? heading;
+      const focusTarget = row ?? policyAnchor?.querySelector<HTMLElement>("h2") ?? heading;
       if (!focused && (deliberateSelectionRef.current || !elsewhere)) focusTarget.focus({ preventScroll: true });
       deliberateSelectionRef.current = false;
       focused = true;
@@ -287,25 +306,11 @@ export default function Settings() {
     return () => {
       window.cancelAnimationFrame(frame);
       window.clearTimeout(stopObserving);
+      window.clearTimeout(highlightTimer);
+      if (highlighted) delete highlighted.dataset.highlighted;
       resizeObserver?.disconnect();
     };
-  }, [sectionParam, showPolicyAnchor]);
-
-  useEffect(() => {
-    const target = searchParams.get("target");
-    if (!target) return;
-    const root = scrollRootRef.current;
-    if (!root) return;
-    const frame = window.requestAnimationFrame(() => {
-      const row = document.getElementById(`setting-${target}`);
-      if (!(row instanceof HTMLElement)) return;
-      scrollWithinSettings(root, row, "center");
-      row.focus({ preventScroll: true });
-      row.dataset.highlighted = "true";
-      window.setTimeout(() => delete row.dataset.highlighted, 1800);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [searchParams, section]);
+  }, [location.key, sectionParam, showPolicyAnchor, targetId]);
 
   const selectSettingsTarget = (target: {
     section: SettingsSectionId;
@@ -379,7 +384,7 @@ export default function Settings() {
     <>
       <PageHeader title="Settings" wide />
       <div className="settings-page flex min-h-0 flex-1 max-sm:flex-col">
-        <nav aria-label="Settings sections" className="settings-nav sticky top-0 flex w-[190px] shrink-0 self-start flex-col gap-0.5 border-r border-[var(--color-border-soft)] px-3 py-5 max-sm:relative max-sm:grid max-sm:w-full max-sm:grid-cols-9 max-sm:border-r-0 max-sm:py-2">
+        <nav aria-label="Settings sections" className="settings-nav sticky top-0 flex w-[190px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-[var(--color-border-soft)] px-3 py-5 max-sm:relative max-sm:grid max-sm:w-full max-sm:grid-cols-9 max-sm:border-r-0 max-sm:py-2">
           <div className="relative mb-3 max-sm:col-span-9 max-sm:mb-1">
             <IconSearch
               size={13}
@@ -481,6 +486,9 @@ export default function Settings() {
               No settings match this search. Try provider, cache, or privacy.
             </div>
           ) : null}
+          {browsing ? <LocalModelBrowser provider={browsing} providers={localRuntimes} policy={state.managedPolicy}
+            activeProviderId={state.activeProviderId} onBrowse={setBrowseRuntime} onClose={() => setBrowseRuntime(undefined)}
+            onSetProvider={setActiveProvider} onSetModel={setActiveModel} onRefresh={refresh} /> : null}
           <div className="settings-content mx-auto max-w-[680px] space-y-10 pb-16">
             <SettingsPageSection
               id="providers"
@@ -504,19 +512,33 @@ export default function Settings() {
                 activeProviderId={state.activeProviderId}
                 activeModelByProviderId={state.activeModelByProviderId}
                 showLocalModels={!loading}
+                onBrowse={setBrowseRuntime}
                 onSetActiveProvider={setActiveProvider}
                 onSetActiveModel={setActiveModel}
                 onProviderConfigSaved={refresh}
               />
             </SettingsPageSection>
             <SettingsPageSection id="local-models" visible={visibleSectionIds.has("local-models")} query={settingsQuery}>
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5">
+                <div className="min-w-[220px] flex-1">
+                  <h3 className="text-base font-semibold">On this device</h3>
+                  <p className="mt-1 text-sm text-[var(--color-text-muted)]">
+                    {localRuntimes.length ? "Check hardware fit, download a model and measure its speed with local sample text."
+                      : "Set up Ollama or LM Studio on this device in Providers to browse models."}
+                  </p>
+                </div>
+                {localRuntimes.length && window.openAdminOS?.getLocalModelRecommendations ? (
+                  <UiButton size="sm" onClick={() => setBrowseRuntime((localRuntimes.find(item => item.id === state.activeProviderId)
+                    ?? localRuntimes.find(item => item.status === "connected") ?? localRuntimes[0]).id)}>Browse local models</UiButton>
+                ) : null}
+              </div>
               <MachinesSettings policy={state.managedPolicy} />
             </SettingsPageSection>
             <SettingsPageSection id="data" visible={visibleSectionIds.has("data")} query={settingsQuery}>
               <DataSettingsSection />
             </SettingsPageSection>
             <SettingsPageSection id="chat" visible={visibleSectionIds.has("chat")} query={settingsQuery}>
-              <ChatSettingsSectionV2 />
+              <ChatSettingsSectionV2 key={state.activeTenantId} />
             </SettingsPageSection>
             <SettingsPageSection id="nova" visible={visibleSectionIds.has("nova")} query={settingsQuery}>
               <NovaSettingsSection />
@@ -585,7 +607,7 @@ function SettingsPageSection({
         <h2
           id={`settings-heading-${id}`}
           tabIndex={-1}
-          className={`scroll-mt-5 text-sm font-medium text-[var(--color-text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)] ${query.trim() ? "rounded bg-[var(--color-accent-soft)] px-1" : ""}`}
+          className={`scroll-mt-5 text-md font-semibold text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)] ${query.trim() ? "rounded bg-[var(--color-accent-soft)] px-1" : ""}`}
         >
           {entry.title}
         </h2>
@@ -628,6 +650,7 @@ function ProvidersSection({
   activeProviderId,
   activeModelByProviderId,
   showLocalModels,
+  onBrowse,
   onSetActiveProvider,
   onSetActiveModel,
   onProviderConfigSaved,
@@ -637,6 +660,7 @@ function ProvidersSection({
   activeProviderId: ProviderId;
   activeModelByProviderId: Partial<Record<ProviderId, string>> | undefined;
   showLocalModels: boolean;
+  onBrowse?: (runtime: ProviderId) => void;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onProviderConfigSaved: () => Promise<void>;
@@ -649,7 +673,7 @@ function ProvidersSection({
   const ordered = [
     ...providers.filter((provider) => detectedIds.has(provider.id)),
     ...providers.filter((provider) => !detectedIds.has(provider.id)),
-  ];
+  ].filter(provider => provider.id !== "windows-ai" || window.openAdminOS?.platform === "windows" || activeProviderId === provider.id);
   return (
     <div className="max-w-[1040px]">
       <DetectedHostedProviders
@@ -668,6 +692,7 @@ function ProvidersSection({
             activeModel={activeModelByProviderId?.[provider.id]}
             localModelProviders={localModelProviders}
             showLocalModels={showLocalModels}
+            onBrowse={onBrowse}
             onSetActiveProvider={onSetActiveProvider}
             onSetActiveModel={onSetActiveModel}
             onRefresh={onProviderConfigSaved}
@@ -701,6 +726,7 @@ function ProviderRow({
   activeModel,
   localModelProviders,
   showLocalModels,
+  onBrowse,
   onSetActiveProvider,
   onSetActiveModel,
   onRefresh,
@@ -711,6 +737,7 @@ function ProviderRow({
   activeModel: string | undefined;
   localModelProviders: ProviderSummary[];
   showLocalModels: boolean;
+  onBrowse?: (runtime: ProviderId) => void;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -728,7 +755,23 @@ function ProviderRow({
     provider,
     activeModel ? { [provider.id]: activeModel } : undefined,
   ).model;
-  const canTest = implemented && provider.status !== "not-installed" && provider.cli?.state !== "unsupported-version";
+  const [settingUp, setSettingUp] = useState(false);
+  const [setupError, setSetupError] = useState<string>();
+  const setup = async () => {
+    setSettingUp(true);
+    setSetupError(undefined);
+    try {
+      if (!window.openAdminOS?.setupWindowsAi) throw new Error("Update OpenAdminOS to install Windows AI.");
+      await window.openAdminOS.setupWindowsAi();
+      await onRefresh();
+    } catch (error) {
+      const reason = error instanceof Error ? hostErrorMessage(error) : "";
+      setSetupError(reason || "Windows AI setup failed. Check Windows Update and refresh providers.");
+    } finally {
+      setSettingUp(false);
+    }
+  };
+  const canTest = implemented && (provider.id !== "windows-ai" || provider.status === "connected") && provider.status !== "not-installed" && provider.cli?.state !== "unsupported-version";
   const canActivate = implemented && (
     provider.status === "connected" ||
     (provider.status === "available" && !provider.cli)
@@ -781,6 +824,11 @@ function ProviderRow({
           />
           Active
         </label>
+        {provider.id === "windows-ai" && provider.windowsAiSetup ? (
+          <UiButton size="sm" variant="secondary" onClick={() => void setup()} disabled={settingUp}>
+            {provider.windowsAiSetup === "install" ? "Install helper" : "Prepare model"}
+          </UiButton>
+        ) : null}
         {canTest ? (
           <UiButton size="sm" variant="secondary" onClick={() => void handleTest()} disabled={testing}>Test</UiButton>
         ) : null}
@@ -794,6 +842,15 @@ function ProviderRow({
           {expanded ? "Hide details" : "Details"}
         </UiButton>
       </div>
+      {settingUp ? (
+        <p role="status" className="px-5 pb-4 text-sm text-[var(--color-text-soft)]">
+          {provider.windowsAiSetup === "prepare" ? "Preparing the local model. Check progress in Windows Update." : "Checking the Windows AI helper…"}
+        </p>
+      ) : setupError ? (
+        <p role="alert" className="px-5 pb-4 text-sm text-[var(--color-danger)]">{setupError}</p>
+      ) : !expanded && provider.id === "windows-ai" && provider.status === "error" && !provider.windowsAiSetup ? (
+        <p role="status" className="px-5 pb-4 text-sm text-[var(--color-text-soft)]">{provider.detail}</p>
+      ) : null}
       {provider.status === "connected" && provider.capabilityWarning ? (
         <p className="px-5 pb-4 text-sm text-[var(--color-warning)]">{provider.capabilityWarning}</p>
       ) : null}
@@ -878,7 +935,7 @@ function ProviderRow({
         </div>
       ) : null}
       {showLocalModels && isLocalModelProvider(provider) ? (
-        <LocalModelRecommendations provider={provider} providers={localModelProviders} policy={policy} activeProviderId={activeProviderId}
+        <LocalModelRecommendations onBrowse={onBrowse} provider={provider} providers={localModelProviders} policy={policy} activeProviderId={activeProviderId}
           onSetProvider={onSetActiveProvider} onSetModel={onSetActiveModel} onRefresh={onRefresh} />
       ) : null}
     </div>
@@ -1263,36 +1320,39 @@ function ChatSettingsSectionV2() {
     ? state.tenants.find((tenant) => tenant.id === state.activeTenantId)
     : undefined;
 
+  const latestRead = useRef(0);
+  const refreshSuggestions = useCallback(async () => {
+    const api = window.openAdminOS;
+    if (!api) return;
+    const read = ++latestRead.current;
+    try {
+      const current = await api.listSelfTrainingSuggestions();
+      if (latestRead.current === read) setSuggestions(current);
+    } catch (caught) {
+      if (latestRead.current === read) setError(String(caught));
+    }
+  }, []);
+
   useEffect(() => {
     const api = window.openAdminOS;
     if (!api) return;
-    void Promise.all([
-      api.getSelfTrainingSettings(),
-      api.getChatInvestigationSettings(),
-      api.listSelfTrainingSuggestions(),
-    ])
-      .then(([learning, investigation, nextSuggestions]) => {
+    void refreshSuggestions();
+    void Promise.all([api.getSelfTrainingSettings(), api.getChatInvestigationSettings()])
+      .then(([learning, investigation]) => {
         setLearningSettings(learning);
         setInvestigationSettings(investigation);
-        setSuggestions(nextSuggestions);
       })
       .catch((caught) => setError(String(caught)));
-  }, [state.activeTenantId]);
+  }, [refreshSuggestions]);
 
   const scopedSuggestions = suggestions.filter(
-    (suggestion) => !activeTenant || suggestion.tenantId === activeTenant.id,
+    (suggestion) => suggestion.tenantId === activeTenant?.id,
   );
   const pendingSuggestions = scopedSuggestions.filter(
     (suggestion) => suggestion.status === "pending",
   );
-  const activeLearningAgents = Array.from(
-    scopedSuggestions
-      .filter((suggestion) => suggestion.status === "accepted")
-      .reduce((map, suggestion) => {
-        map.set(suggestion.agentSlug, (map.get(suggestion.agentSlug) ?? 0) + 1);
-        return map;
-      }, new Map<string, number>()),
-  );
+  const approved = scopedSuggestions.filter(suggestion => suggestion.status === "accepted");
+  const learningAgents = [...new Set(approved.map(suggestion => suggestion.agentSlug))];
 
   const setInvestigationMode = async (mode: ChatInvestigationMode) => {
     if (mode === investigationSettings.mode) return;
@@ -1327,21 +1387,25 @@ function ChatSettingsSectionV2() {
     try {
       if (decision === "accept") await api.approveSelfTrainingSuggestion(suggestion.id);
       else await api.rejectSelfTrainingSuggestion(suggestion.id);
-      setSuggestions(await api.listSelfTrainingSuggestions());
     } catch (caught) {
       setError(String(caught));
+    } finally {
+      await refreshSuggestions();
     }
   };
 
-  const resetLearning = async (agentSlug: string) => {
+  const resetLearning = async (agentSlug: string, suggestionId?: string) => {
     const api = window.openAdminOS;
     if (!api || !activeTenant) return;
     setError(null);
     try {
-      await api.resetSelfTrainingSuggestions({ tenantId: activeTenant.id, agentSlug });
-      setSuggestions(await api.listSelfTrainingSuggestions());
+      await api.resetSelfTrainingSuggestions({
+        tenantId: activeTenant.id, agentSlug, ...(suggestionId !== undefined ? { suggestionId } : {}),
+      });
     } catch (caught) {
       setError(String(caught));
+    } finally {
+      await refreshSuggestions();
     }
   };
 
@@ -1379,12 +1443,16 @@ function ChatSettingsSectionV2() {
             />
           }
         />
-        <details className="px-5 py-4">
+        <details className="px-5 py-4" onToggle={event => {
+          if (event.currentTarget.open) void refreshSuggestions();
+        }}>
           <summary className="cursor-pointer text-base font-medium text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]">
-            Self-training suggestions ({pendingSuggestions.length} pending)
+            Self-training suggestions ({pendingSuggestions.length} pending, {approved.length} approved)
           </summary>
           <div className="mt-4 divide-y divide-[var(--color-border-soft)]">
-            {pendingSuggestions.length === 0 ? (
+            {!activeTenant ? (
+              <p className="py-3 text-sm text-[var(--color-text-muted)]">Select an organization to review its instructions.</p>
+            ) : pendingSuggestions.length === 0 ? (
               <p className="py-3 text-sm text-[var(--color-text-muted)]">No pending suggestions.</p>
             ) : pendingSuggestions.map((suggestion) => (
               <div key={suggestion.id} className="flex flex-wrap items-start gap-4 py-3">
@@ -1396,13 +1464,30 @@ function ChatSettingsSectionV2() {
                 <UiButton size="sm" variant="ghost" onClick={() => void decideSuggestion(suggestion, "reject")}>Reject</UiButton>
               </div>
             ))}
-            {activeLearningAgents.map(([agentSlug, count]) => (
-              <div key={agentSlug} className="flex items-center justify-between gap-4 py-3">
-                <div>
-                  <div className="font-mono text-sm text-[var(--color-text)]">{agentSlug}</div>
-                  <p className="text-xs text-[var(--color-text-muted)]">{count} approved {count === 1 ? "instruction" : "instructions"}</p>
+            {learningAgents.map(agentSlug => (
+              <div key={agentSlug} className="py-3">
+                <div className="flex items-center justify-between gap-4">
+                  <h4 className="font-mono text-sm text-[var(--color-text)]">{agentSlug}</h4>
+                  <UiButton size="sm" variant="ghost" onClick={() => void resetLearning(agentSlug)}>Reset all</UiButton>
                 </div>
-                <UiButton size="sm" variant="ghost" onClick={() => void resetLearning(agentSlug)}>Reset</UiButton>
+                {approved.filter(entry => entry.agentSlug === agentSlug).map(suggestion => (
+                  <div key={suggestion.id} className="flex items-start gap-4 py-2">
+                    <div className="min-w-0 flex-1 text-sm leading-5 text-[var(--color-text-soft)]">
+                      <p id={`instruction-${suggestion.id}`} className="whitespace-pre-wrap break-words">{suggestion.text}</p>
+                      <p className="mt-1 break-words text-xs text-[var(--color-text-muted)]">
+                        From {{ chat: "Chat", run: "a run", settings: "Settings" }[suggestion.source]} · {suggestion.reason}
+                      </p>
+                      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                        {suggestion.decidedAt && `Approved ${new Date(suggestion.decidedAt).toLocaleString()} · `}
+                        {suggestion.lastIncludedAt
+                          ? `Last included in a prompt ${new Date(suggestion.lastIncludedAt).toLocaleString()}`
+                          : "No recorded prompt use"}
+                      </p>
+                    </div>
+                    <UiButton size="sm" variant="secondary" aria-describedby={`instruction-${suggestion.id}`}
+                      onClick={() => void resetLearning(agentSlug, suggestion.id)}>Withdraw</UiButton>
+                  </div>
+                ))}
               </div>
             ))}
           </div>
@@ -3965,8 +4050,8 @@ export function RedactionSettingsSection() {
   }
 
   return (
-    <section aria-labelledby="redaction-heading" className="mb-5 rounded-[10px] bg-[var(--color-surface)] p-4 ring-1 ring-[var(--color-border)]">
-      <h3 id="redaction-heading" className="font-medium">Redaction</h3>
+    <section id="setting-redaction" tabIndex={-1} aria-labelledby="redaction-heading" className="setting-row mb-5 rounded-[10px] bg-[var(--color-surface)] p-4 ring-1 ring-[var(--color-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]">
+      <h3 id="redaction-heading" className="font-medium">{SETTINGS_ITEMS.redaction.title}</h3>
       <ul className="mt-2 list-disc space-y-1 pl-4 text-sm text-[var(--color-text-muted)]">
         <li>OpenAdminOS finds sensitive values in known fields, the local cache, and common identifier formats.</li>
         <li>Pseudonyms stay stable within a conversation or run.</li>

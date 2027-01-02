@@ -6,8 +6,8 @@ import { SPLASHTOP_KB_URL, SPLASHTOP_KNOWLEDGE_BASE, SPLASHTOP_PACKR_KB_URL, SPL
 
 /**
  * Remote MCP servers the Marketplace offers. The list lives in code until
- * a public catalog file exists. Every entry is public, read-only, needs no
- * sign-in and never touches the tenant. Entries whose server lists tools
+ * a public catalog file exists. Only unauthenticated entries are public references.
+ * Signed-in entries read the active tenant. Entries whose server lists tools
  * OpenAdminOS does not need carry a tool allowlist. Tool schemas are not stored here:
  * the host lists them live from the server after it connects.
  */
@@ -155,6 +155,10 @@ export interface McpCatalogEntry {
 
 /** Vendor logos that ship with OpenAdminOS (`assets/service-logos/NOTICE.md`). */
 export type McpListingLogo = NonNullable<McpServerSummary["logo"]>;
+
+export const MICROSOFT_ADMIN_ID = "microsoft-it-admins";
+export const MICROSOFT_ADMIN_URL = "https://mcp.svc.cloud.microsoft/admin";
+export const MICROSOFT_ADMIN_TOOLS = ["microsoft_graph_suggest_queries", "microsoft_graph_get", "microsoft_graph_list_properties"] as const;
 
 export const MCP_CATALOG: readonly McpCatalogEntry[] = [
   {
@@ -366,6 +370,21 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
       "Its privacy policy says it records the tool name and outcome of each call, and the product name when a call fails, but not the questions and answers of successful calls.",
       "Its terms cover using the data for your own IT estate. Reporting on other organisations needs a data licence from the operator.",
     ],
+  },
+  {
+    id: MICROSOFT_ADMIN_ID,
+    name: "Microsoft MCP Server for IT Admins",
+    publisher: "Microsoft",
+    url: MICROSOFT_ADMIN_URL,
+    description: "Finds Microsoft Graph queries, lists entity properties and reads Entra and Intune data with your Microsoft sign-in.",
+    pitch: "Explore Entra queries and read tenant data through Microsoft Graph.",
+    useFor: "Finding Entra queries and reading records in the active organization.",
+    aliases: [],
+    topics: [],
+    auth: "microsoft-sign-in",
+    readOnly: true,
+    tools: MICROSOFT_ADMIN_TOOLS,
+    policy: { label: "Microsoft API Terms of Use", url: "https://learn.microsoft.com/en-us/legal/microsoft-apis/terms-of-use" },
   },
 ];
 

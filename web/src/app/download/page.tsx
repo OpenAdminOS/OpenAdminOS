@@ -101,7 +101,7 @@ export default async function DownloadPage() {
         path: "/download",
         name: TITLE,
         description: DESCRIPTION,
-        dateModified: "2026-09-04",
+        dateModified: "2026-12-28",
       }),
       breadcrumbSchema([
         { name: "Home", path: "/" },
@@ -147,15 +147,6 @@ export default async function DownloadPage() {
             >
               SHA256SUMS.txt
             </Link>
-            <Link
-              href={`${GITHUB_URL}/releases?q=nightly&expanded=true`}
-              target="_blank"
-              rel="noreferrer"
-              title="Signed prereleases built from every change to main. Less tested than the current release."
-              className="inline-flex min-h-11 items-center rounded-[10px] border border-brand-line-strong px-3 font-medium text-brand-muted transition hover:bg-brand-hover hover:text-brand-ink"
-            >
-              Nightly builds
-            </Link>
           </div>
         </div>
 
@@ -166,7 +157,7 @@ export default async function DownloadPage() {
           title="macOS"
         />
         <DownloadGroup
-          description="Linux packages are unsigned preview builds. Verify the SHA-256 hash before installing."
+          description="Linux packages are unsigned. Verify the SHA-256 hash before installing."
           id="linux-packages"
           items={linuxPackages}
           title="Linux x64"

@@ -5,7 +5,7 @@ description: "Submit a local user-authored agent for public OpenAdminOS maintain
 
 # Share With Community
 
-Share with community starts a reviewed submission for a user-authored local agent. It does not publish directly to Agent Hub.
+Share with community starts a reviewed submission for a user-authored local agent. It does not publish directly to the [Marketplace](../features/marketplace.md).
 
 The current preview uses public GitHub issue intake. OpenAdminOS sends the validated submission to the OpenAdminOS web API, and the server creates or updates a public `[New Agent]` issue for maintainer review.
 
@@ -23,6 +23,6 @@ Secret-like values block submission. Tenant identifiers and personal data are re
 
 ## Public Review
 
-The created GitHub issue is public. Agent Hub only changes after maintainers accept the submission through the normal repository review path and the generated registry index includes the agent.
+The created GitHub issue is public. The Marketplace listing appears only after maintainers accept the submission through the normal repository review path and the generated registry index includes the agent.
 
 Custom registry forks are supported through Settings with an explicit trust review. Private sharing and source authentication remain deployment responsibilities for the registry operator.

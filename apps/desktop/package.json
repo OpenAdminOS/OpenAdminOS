@@ -15,10 +15,11 @@
   "scripts": {
     "dev": "npm run build:nova-call-capture && npm run build:apple-foundation-helper && npm run build:macos-mcp-helper && npm run build:packages && npm run build:electron && concurrently -k \"vite\" \"wait-on tcp:5173 && electron .\"",
     "dev:renderer": "vite",
-    "build": "npm run build:nova-call-capture && npm run build:menu-bar-helper && npm run build:apple-foundation-helper && npm run build:macos-mcp-helper && npm run build:windows-mcp-helper && npm run build:packages && tsc -b && npm run build:electron && vite build",
+    "build": "npm run build:nova-call-capture && npm run build:menu-bar-helper && npm run build:apple-foundation-helper && npm run build:macos-mcp-helper && npm run build:windows-mcp-helper && npm run build:windows-ai && npm run build:packages && tsc -b && npm run build:electron && vite build",
     "build:menu-bar-helper": "node ../../scripts/build-menu-bar-helper.mjs",
     "build:apple-foundation-helper": "node ../../scripts/build-apple-foundation-helper.mjs",
     "build:macos-mcp-helper": "node ../../scripts/build-macos-mcp-helper.mjs",
+    "build:windows-ai": "node ../../scripts/build-windows-ai.mjs",
     "build:windows-mcp-helper": "node ../../scripts/build-windows-mcp-helper.mjs",
     "build:packages": "npm run build -w @openadminos/agent-sdk && npm run build -w @openadminos/enterprise && npm run build -w @openadminos/runtime && npm run build -w @openadminos/pairing",
     "build:test-packages": "npm run build -w @openadminos/sandbox-host",
@@ -31,7 +32,8 @@
     "test:renderer": "vitest run --config vitest.config.ts",
     "typecheck": "npm run build:packages && npm run build:test-packages && tsc -b --noEmit && tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.electron.test.json --noEmit",
     "build:nova-speech": "node scripts/build-whisper.mjs",
-    "build:nova-call-capture": "node ../../scripts/build-nova-call-capture.mjs"
+    "build:nova-call-capture": "node ../../scripts/build-nova-call-capture.mjs",
+    "build:nova-asr": "node scripts/build-asr.mjs"
   },
   "dependencies": {
     "@azure/msal-node": "^5.3.1",
@@ -113,7 +115,7 @@
       {
         "from": "electron/native",
         "to": "native",
-        "filter": ["**/*", "!windows-mcp/**", "!macos-mcp/**"]
+        "filter": ["**/*", "!windows-mcp/**", "!macos-mcp/**", "!windows-ai/**"]
       },
       {
         "from": "../../node_modules/@microsoft/mxc-sdk/bin",
@@ -130,6 +132,10 @@
       {
         "from": "build/nova-speech",
         "to": "native/nova-speech"
+      },
+      {
+        "from": "build/nova-asr",
+        "to": "native/nova-asr"
       }
     ],
     "publish": [
@@ -151,7 +157,8 @@
         "Contents/Resources/native/mxc-sdk/bin/arm64/mxc-exec-mac",
         "Contents/Library/LoginItems/OpenAdminOS Menu Bar Helper.app/Contents/MacOS/OpenAdminOS Menu Bar Helper",
         "Contents/Resources/native/nova-speech/whisper-server",
-        "Contents/Helpers/openadminos-nova-call-capture"
+        "Contents/Helpers/openadminos-nova-call-capture",
+        "Contents/Resources/native/nova-asr/openadminos-asr"
       ],
       "extraResources": [
         {
@@ -191,7 +198,7 @@
         }
       ],
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Nova uses the microphone when you start a voice conversation.",
+        "NSMicrophoneUsageDescription": "OpenAdminOS uses the microphone when you talk to Nova or dictate a message.",
         "NSAudioCaptureUsageDescription": "Nova listens to audio playing on this Mac when you start call assist."
       },
       "entitlements": "build/entitlements.nova.plist",
@@ -228,6 +235,11 @@
     },
     "win": {
       "extraResources": [
+        {
+          "from": "electron/native/windows-ai",
+          "to": "native/windows-ai",
+          "filter": ["windows-ai-*.msix", "identity.json"]
+        },
         {
           "from": "electron/native/windows-mcp",
           "to": "native/windows-mcp",

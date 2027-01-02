@@ -52,6 +52,7 @@ import { useSetupFlow } from "../setup/SetupFlowContext";
 import { MicrosoftStepButton, useOpenMicrosoftStep } from "../setup/FirstRunScan";
 import { hostedChannel } from "../shared/providers";
 import { chatToolHosts, deriveDataBoundary, novaVoiceSentence, useAppState, useDataBoundaryOptional } from "../state";
+import { ADMIN_DISCLOSURE, MICROSOFT_ADMIN_HOST } from "../copy";
 import { sophosToolHost } from "../state/data-boundary";
 import { ConnectorsSettingsSection } from "./Connectors";
 import { TenantCleanupNotice } from "../components/TenantCleanupNotice";
@@ -91,6 +92,7 @@ export interface ReachModel {
     locationDetail?: string;
   };
   referenceHosts: string[];
+  adminHost?: string;
   sophosHost?: string;
   /** The owner's logo for a reference host whose listing has one, such as the Splashtop Help Centers. */
   referenceLogos: Readonly<Record<string, string>>;
@@ -138,7 +140,8 @@ export function buildReachModel(state: AppState, connectors?: readonly Connector
     ...(organization ? { organizationName: organization.name } : {}),
     services,
     model,
-    referenceHosts: chatToolHosts(state),
+    ...(boundary.kind !== "none" && chatToolHosts(state).includes(MICROSOFT_ADMIN_HOST) ? { adminHost: MICROSOFT_ADMIN_HOST } : {}),
+    referenceHosts: chatToolHosts(state).filter(host => host !== MICROSOFT_ADMIN_HOST),
     referenceLogos: Object.fromEntries((state.mcpServers ?? []).flatMap((server) => (server.kind !== "local" && server.logo ? [[server.host, server.logo]] : []))),
     // Until the connector list resolves, nothing is known about where
     // reports go; the map says so instead of saying nowhere.
@@ -185,10 +188,14 @@ export function reachDescription(model: ReachModel): string {
       : model.model.kind === "hosted"
         ? `The model is hosted: ${model.model.name}. ${model.model.promptsSentence ?? "Prompts go to the provider"}.${model.organizationName ? "" : " No tenant data is included, because no organization is active."}${model.model.locationDetail ? ` ${model.model.locationDetail}` : ""}`
         : "No model is ready.";
+  return `${services} ${device} ${otherDestinations(model)} ${CONNECTIONS_COPY.appTrafficDetails}`;
+}
+
+function otherDestinations(model: ReachModel): string {
   const sophos = model.sophosHost ? ` Sophos Central tool requests go to ${model.sophosHost}.` : "";
   const words = model.referenceHosts.length > 0
     ? `Words from questions go to ${listText(model.referenceHosts)}.`
-    : "Words from questions go nowhere: no public reference is on.";
+    : model.adminHost ? "No public reference is on." : "Words from questions go nowhere: no public reference is on.";
   const reports = model.reportDestinations === null
     ? model.reportDestinationsState === "failed"
       ? CONNECTIONS_COPY.map.reportsFailedSentence
@@ -199,7 +206,7 @@ export function reachDescription(model: ReachModel): string {
   const voice = model.voice
     ? ` ${novaVoiceSentence(Boolean(model.organizationName))}${model.voice.model ? ` The voice model is ${model.voice.model}.` : ""}`
     : "";
-  return `${services} ${device} ${words}${sophos} ${reports}${voice} ${CONNECTIONS_COPY.appTrafficDetails}`;
+  return `${words}${model.adminHost ? " " + ADMIN_DISCLOSURE : ""}${sophos} ${reports}${voice}`;
 }
 
 /** Below this content width the map stacks and draws no connectors. */
@@ -232,6 +239,7 @@ export function reachLinks(model: ReachModel): ReachLink[] {
     })),
     ...(model.model.kind === "hosted" ? [{ id: "prompts", direction: "out", tone: "hosted" } satisfies ReachLink] : []),
     ...(model.voice ? [{ id: "voice", direction: "out", tone: "hosted" } satisfies ReachLink] : []),
+    ...(model.adminHost ? [{ id: "microsoft-admin", direction: "out", tone: "default" } as const] : []),
     ...(model.sophosHost ? [{ id: "sophos", direction: "out", tone: "default" } as const] : []),
     ...model.referenceHosts.map((host): ReachLink => ({ id: `host:${host}`, direction: "out", tone: "default" })),
     ...(model.reportDestinations ?? []).map((name): ReachLink => ({ id: `report:${name}`, direction: "out", tone: "default" })),
@@ -438,6 +446,46 @@ function NetworkCallsLink() {
   );
 }
 
+/** Keep service management in view when the full diagram would fill the window. */
+function OrganizationReach({ model }: { model: ReachModel }) {
+  const media = useMemo(() => window.matchMedia("(max-height: 820px), (max-width: 1120px)"), []);
+  const [compact, setCompact] = useState(media.matches);
+  const [manual, setManual] = useState<boolean>();
+  const expanded = manual ?? !compact;
+  const prompts = model.model.kind === "hosted"
+    ? `${model.model.promptsSentence ?? "Prompts go to the provider"}. ${model.model.locationDetail ?? ""}`
+    : model.model.promptsSentence ?? (model.model.kind === "local" ? `${model.model.modelName ?? "The model"} runs on this device.` : "No model is ready.");
+  useEffect(() => {
+    const changed = () => setCompact(media.matches);
+    media.addEventListener("change", changed);
+    return () => media.removeEventListener("change", changed);
+  }, [media]);
+
+  return (
+    <div>
+      <UiButton
+        variant="ghost"
+        size="sm"
+        className="-ml-3"
+        trailingIcon={<IconChevronDown size={14} className={expanded ? "rotate-180" : ""} />}
+        aria-expanded={expanded}
+        aria-controls="organization-reach-map"
+        onClick={() => setManual(!expanded)}
+      >
+        {expanded ? "Hide data flow map" : "Show data flow map"}
+      </UiButton>
+      <div id="organization-reach-map" hidden={!expanded}>
+        {expanded ? <ReachMap model={model} /> : null}
+      </div>
+      {!expanded ? (
+        <p className="mt-1 text-sm leading-relaxed text-[var(--color-text-soft)] [overflow-wrap:anywhere]">
+          {prompts} {otherDestinations(model)} <NetworkCallsLink />
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function ReachMap({ model }: { model: ReachModel }) {
   const description = reachDescription(model);
   const { ref, layout, paths, drawIn } = useReachGeometry(model);
@@ -534,6 +582,14 @@ function ReachMap({ model }: { model: ReachModel }) {
             </ul>
           </div>
         ) : null}
+        {model.adminHost && (
+          <div className="reach-group" aria-hidden="true">
+            <h4>Signed-in Graph queries</h4>
+            <ul className="reach-rows">
+              <ReachRow linkId="microsoft-admin" mark={<ReferenceMark name="Microsoft" />} title={model.adminHost} />
+            </ul>
+          </div>
+        )}
         {model.sophosHost && (
           <div className="reach-group" aria-hidden="true">
             <h4>Sophos Central requests</h4>
@@ -974,7 +1030,7 @@ function PublicReferences({ state }: { state: AppState }) {
   const { refresh } = useAppState();
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
-  const installed = (state.mcpServers ?? []).filter((server) => server.kind !== "local").filter((server) => server.installed);
+  const installed = (state.mcpServers ?? []).filter((server) => server.kind !== "local").filter((server) => server.auth === "none").filter((server) => server.installed);
   const toolsOff = state.chatToolUse?.available === false;
   return (
     <section aria-labelledby="connections-references" className="mt-8">
@@ -1453,7 +1509,7 @@ export default function Connections() {
                   </>
                 ) : (
                   <>
-                    <ReachMap model={reach} />
+                    <OrganizationReach key={organization.id} model={reach} />
 
                     <section aria-labelledby="connections-services" className="mt-8">
                       <SectionHeading id="connections-services" title={CONNECTIONS_COPY.servicesHeading} body={CONNECTIONS_COPY.servicesBody} />

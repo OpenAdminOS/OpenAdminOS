@@ -199,6 +199,33 @@ describe("Marketplace", () => {
     expect(within(screen.getByRole("button", { name: /^Conditional Access gaps/ })).getByText("Read-only")).toBeInTheDocument();
   });
 
+  it("puts the listing controls first and opens the featured rail on demand", async () => {
+    const user = userEvent.setup();
+    render();
+    const kinds = await screen.findByRole("group", { name: "Listing kind" });
+    const spotlight = screen.getByRole("region", { name: "Spotlight" });
+    expect(kinds.compareDocumentPosition(spotlight) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const toggle = within(spotlight).getByRole("button", { name: /^Spotlight/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(spotlight).queryByRole("article")).toBeNull();
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(spotlight).getByRole("button", { name: "Details" })).toBeVisible();
+    await user.keyboard(" ");
+    expect(within(spotlight).queryByRole("article")).toBeNull();
+  });
+
+  it("does not report zero matches when a connection is the only result", async () => {
+    const user = userEvent.setup();
+    render();
+    await user.type(await screen.findByRole("searchbox", { name: "Search the Marketplace" }), "sophos");
+    expect(screen.getByRole("button", { name: /Sophos Central/ })).toBeVisible();
+    expect(screen.queryByText(/No listings match/)).toBeNull();
+    await user.click(within(screen.getByRole("group", { name: "Listing kind" })).getByRole("button", { name: /Agents/ }));
+    expect(screen.getByText(/No listings match/)).toBeVisible();
+  });
+
   it("filters listings by search and switches kinds through the URL", async () => {
     const user = userEvent.setup();
     render();
@@ -454,6 +481,7 @@ describe("Marketplace", () => {
     expect(card).toHaveTextContent("Built in: this device calls the public API");
     expect(card).not.toHaveTextContent("Tool calls run at");
     const rail = screen.getByRole("region", { name: "Spotlight" });
+    await userEvent.click(within(rail).getByRole("button", { name: /^Spotlight/ }));
     const hero = () => within(rail).getByRole("heading", { level: 2 }).closest("article")!;
     expect(hero().querySelector("[data-service-logo]")).toBeNull();
     const railButton = within(rail).getByRole("button", { name: /Splashtop Agentic Packr Docs/ });
@@ -481,5 +509,50 @@ describe("Marketplace", () => {
     expect(dialog).toHaveTextContent("Public server from KQL Search");
     await userEvent.click(within(dialog).getByRole("button", { name: "Install" }));
     expect(dialog).toHaveTextContent("This server is public and asks for no account, key or token.");
+  });
+});
+
+describe("signed-in Microsoft MCP listing", () => {
+  const server = {
+    ...createMockMcpServers()[0]!, id: "microsoft-it-admins", name: "Microsoft MCP Server for IT Admins",
+    auth: "microsoft-sign-in" as const, host: "mcp.svc.cloud.microsoft", url: "https://mcp.svc.cloud.microsoft/admin",
+    organization: { name: "North", connected: false }, installed: false, enabled: false,
+  };
+  it("reviews the active tenant, sign-in and consent before installing", async () => {
+    render("/marketplace?kind=mcp", { mcpServers: [server] });
+    const card = await screen.findByRole("button", { name: /^Microsoft MCP Server for IT Admins, MCP tool/ });
+    expect(card).toHaveTextContent("Microsoft sign-in");
+    expect(card).toHaveTextContent("North");
+    expect(card).not.toHaveTextContent(/No sign-in|No tenant access/);
+    await userEvent.click(card);
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(/MCP.Server.Access/)).toHaveTextContent("User.Read");
+    expect(dialog.queryByText(/never connects|No sign-in|current question only/i)).toBeNull();
+    await userEvent.click(dialog.getByRole("button", { name: "Install" }));
+    expect(dialog.getByText(/MCP.Server.Access/)).toHaveTextContent("admin consent");
+    expect(dialog.getByText(/Graph paths/)).toHaveTextContent("hosted model");
+    expect(dialog.getByRole("button", { name: "Install" })).toBeDisabled();
+    await userEvent.click(dialog.getByRole("checkbox", { name: /read tenant data for North/ }));
+    expect(dialog.getByRole("button", { name: "Install" })).toBeEnabled();
+  });
+
+  it.each([false, true])("requires a Microsoft organization before sign-in (installed %s)", async installed => {
+    render("/marketplace?kind=mcp&server=microsoft-it-admins&install=1", {
+      tenants: [], activeTenantId: undefined, mcpServers: [{ ...server, installed, organization: undefined }],
+    });
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByRole("button", { name: installed ? "Connect" : "Install" })).toBeDisabled();
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    expect(dialog.getAllByText(/Connect a Microsoft 365 tenant in Connections first/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/for No organization/)).toBeNull();
+  });
+
+  it("offers Connect when the install belongs to another organization", async () => {
+    const checkMcpServer = vi.fn(async () => []);
+    render("/marketplace?kind=mcp&server=microsoft-it-admins", { mcpServers: [{ ...server, installed: true, enabled: true }] }, { checkMcpServer });
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getAllByText(/Not connected for North/).length).toBeGreaterThan(0);
+    await userEvent.click(dialog.getByRole("button", { name: "Connect" }));
+    expect(checkMcpServer).toHaveBeenCalledWith(server.id);
   });
 });

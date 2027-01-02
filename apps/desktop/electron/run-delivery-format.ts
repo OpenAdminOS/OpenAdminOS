@@ -18,6 +18,7 @@ import {
   type WhatsAppWebStatus,
 } from "@openadminos/agent-sdk";
 import { WHATSAPP_WEB_CONNECTOR_ID } from "@openadminos/connector-whatsapp-web";
+import { runReportOutcome } from "./run-outcome.js";
 
 interface PersistedState {
   tenants: TenantRecord[];
@@ -43,6 +44,10 @@ export interface RunDeliveryQueueItem {
   attempts: number;
   createdAt: string;
   nextAttemptAt: string;
+  /** Older queue entries have no binding and must never be dispatched. */
+  binding?: string;
+  phase?: "pending" | "sending" | "review";
+  stepId?: string;
   lastAttemptAt?: string;
   lastError?: string;
 }
@@ -347,6 +352,7 @@ export function evaluateRunDeliveryRule(
       detail: `${connectorName} delivery only runs after completed or failed runs.`,
     };
   }
+  const { failure, label } = runReportOutcome(run);
   if (run.trigger === "schedule") {
     if (delivery.includeScheduledRuns === false) {
       return {
@@ -354,7 +360,7 @@ export function evaluateRunDeliveryRule(
         detail: `${connectorName} delivery is disabled for scheduled runs.`,
       };
     }
-    if (delivery.notifyOnChangeOnly === true && run.changeState === "unchanged") {
+    if (!failure && delivery.notifyOnChangeOnly === true && run.changeState === "unchanged") {
       return {
         shouldSend: false,
         detail: `${connectorName} delivery is configured only when scheduled findings change; this run was unchanged.`,
@@ -366,7 +372,7 @@ export function evaluateRunDeliveryRule(
       detail: `${connectorName} delivery is disabled for manual runs.`,
     };
   }
-  if (run.status === "completed" && delivery.notifyOnSuccess === false) {
+  if (!failure && delivery.notifyOnSuccess === false) {
     return {
       shouldSend: false,
       detail:
@@ -375,18 +381,18 @@ export function evaluateRunDeliveryRule(
           : `${connectorName} delivery is not configured for completed runs.`,
     };
   }
-  if (run.status === "failed" && delivery.notifyOnFailure !== true) {
+  if (failure && delivery.notifyOnFailure !== true) {
     return {
       shouldSend: false,
       detail:
         delivery.notifyOnSuccess !== false
-          ? `${connectorName} delivery is configured for completed runs only; this run failed.`
+          ? `${connectorName} delivery is configured for completed runs only. This run was marked “${label}”.`
           : `${connectorName} delivery is not configured for failed runs.`,
     };
   }
   return {
     shouldSend: true,
-    detail: `${connectorName} delivery rule matched this ${triggerLabel} ${run.status} run.`,
+    detail: `${connectorName} delivery rule matched this ${triggerLabel} run marked “${label}”.`,
   };
 }
 
@@ -635,7 +641,7 @@ export function formatTeamsDeliveryMessage(
   agent: AgentSummary,
   tenant: TenantRecord,
 ): string {
-  const status = run.status === "planned" ? "Dry run: not applied" : run.status === "completed" ? "Completed" : "Failed";
+  const status = runReportOutcome(run).label;
   const lines = [
     `## ${agent.name}`,
     "",
@@ -674,7 +680,7 @@ export function formatWhatsAppDeliveryMessage(
   agent: AgentSummary,
   tenant: TenantRecord | undefined,
 ): string {
-  const status = run.status === "planned" ? "Dry run: not applied" : run.status === "completed" ? "Completed" : "Failed";
+  const status = runReportOutcome(run).label;
   const lines = [
     "*OpenAdminOS run report*",
     "",
@@ -715,7 +721,7 @@ export function formatOutlookDeliveryMessage(
   agent: AgentSummary,
   tenant: TenantRecord,
 ): string {
-  const status = run.status === "planned" ? "Dry run: not applied" : run.status === "completed" ? "Completed" : "Failed";
+  const status = runReportOutcome(run).label;
   const lines = [
     `## ${agent.name}`,
     "",
@@ -757,7 +763,7 @@ export function formatChatDeliveryMessage(
   agent: AgentSummary,
   tenant: TenantRecord | undefined,
 ): string {
-  const status = run.status === "planned" ? "Dry run: not applied" : run.status === "completed" ? "Completed" : "Failed";
+  const status = runReportOutcome(run).label;
   const lines = [
     "*OpenAdminOS run report*",
     "",
@@ -798,7 +804,7 @@ export function formatPlainDeliveryMessage(
   agent: AgentSummary,
   tenant: TenantRecord | undefined,
 ): string {
-  const status = run.status === "planned" ? "Dry run: not applied" : run.status === "completed" ? "Completed" : "Failed";
+  const status = runReportOutcome(run).label;
   const lines = [
     "OpenAdminOS run report",
     "",
@@ -835,7 +841,7 @@ export function formatPlainDeliveryMessage(
 
 
 export function formatDeliveryEmailSubject(run: RunRecord, agent: AgentSummary): string {
-  const status = run.status === "planned" ? "dry run: not applied" : run.status === "completed" ? "completed" : "failed";
+  const status = runReportOutcome(run).label.toLowerCase();
   return `OpenAdminOS: ${agent.name} ${status}`;
 }
 
@@ -855,7 +861,7 @@ export function resolveRunTenant(
 
 
 
-export function isRetryableDeliveryError(error: unknown): boolean {
+export function isRetryableDeliveryError(error: unknown, dispatched = false): boolean {
   if (
     error instanceof ConnectorNotConfiguredError ||
     error instanceof ConnectorValidationError
@@ -869,7 +875,8 @@ export function isRetryableDeliveryError(error: unknown): boolean {
       return false;
     }
   }
-  return true;
+  // An unclassified error is only safe to retry before the connector took over.
+  return !dispatched;
 }
 
 

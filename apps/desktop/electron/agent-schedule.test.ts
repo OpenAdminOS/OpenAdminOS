@@ -319,6 +319,9 @@ describe("agent scheduling", () => {
       assert.equal(runs[0]!.status, "failed");
       assert.equal(runs[0]!.trigger, "schedule");
       assert.equal(runs[0]!.tenantId, realTenant.id);
+      assert.equal(runs[0]!.briefSource?.homeAccountId, realTenant.homeAccountId);
+      assert.equal(runs[0]!.briefSource?.mode, "read");
+      assert.ok(runs[0]!.assessmentKey);
     } finally {
       console.error = originalError;
       await fixture.close();

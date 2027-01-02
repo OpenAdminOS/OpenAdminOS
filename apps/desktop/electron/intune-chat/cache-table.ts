@@ -1,5 +1,6 @@
 import type { ChatDataTable, GraphCacheResourceKind, RunGraphApi } from "@openadminos/agent-sdk";
 import { fetchGraphCachePages } from "../state-helpers.js";
+import { promptPrefix } from "./prompt-prefix.js";
 import type { GraphCacheQueryPredicate } from "./sqlite-store.js";
 
 const LIST_FIELDS: Partial<Record<GraphCacheResourceKind, readonly string[]>> = {
@@ -80,14 +81,14 @@ export function addCacheTable(tables: ChatDataTable[], table: ChatDataTable): bo
   return true;
 }
 
+export function cacheTableNotices(tableCount: number, notices: Set<string>): string[] {
+  return [...notices, ...(tableCount ? ["Open the cached results below or export them as CSV."] : [])];
+}
+
 export function cacheTableAnswer(content: string, tableCount: number, notices: Set<string>, usedCacheList: boolean): string {
   const attachmentClaim = /(?:^|(?<=[.!?\n]))[ \t]*(?:(?:I(?: have|'ve)? |we(?: have|'ve)? )(?:attached|exported)\b|attached (?:is|are)\b|(?:the )?attachment (?:follows|contains|includes)\b|(?:the |a )?(?:complete |full )?(?:cached )?(?:data|list|table|results|CSV|file)(?: of [^.!?\n]+?)? (?:is|are|has been|have been) attached\b|(?:you can )?download (?:the |a )?(?:complete |full )?(?:data|list|table|results|CSV|file)\b|(?:the )?CSV export (?:is ready|is available)\b)[^.!?\n]*(?:[.!?]|$)/gi;
   const stripped = usedCacheList && !tableCount ? content.replace(attachmentClaim, "").trim() : content;
-  return [
-    stripped || content,
-    ...notices,
-    tableCount ? "Open the cached results below or export them as CSV." : "",
-  ].filter(Boolean).join("\n\n");
+  return [stripped || content, ...cacheTableNotices(tableCount, notices)].filter(Boolean).join("\n\n");
 }
 
 export function cacheListLimitNotice(total: number): string {
@@ -131,7 +132,7 @@ export function chatTableNote(total: number, attached: boolean, attempted = true
 
 export function compactValue(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined) return value;
-  if (typeof value === "string") return value.length > 800 ? `${value.slice(0, 800)}...` : value;
+  if (typeof value === "string") return value.length > 800 ? `${promptPrefix(value, 800)}...` : value;
   if (typeof value === "number" || typeof value === "boolean") return value;
   if (Array.isArray(value)) {
     return value.slice(0, 25).map((item) => compactValue(item, depth + 1));

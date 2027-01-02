@@ -7,12 +7,17 @@ import { describe, it } from "node:test";
 import type { TokenCacheStorage } from "@openadminos/runtime";
 import type {
   AgentSummary,
+  PendingConnectorConfirmation,
   RunRecord,
   SecretAccessor,
   WhatsAppWebStatus,
 } from "@openadminos/agent-sdk";
 
+import { RunDeliveryService, type RunDeliveryHost, type RunDeliveryPersistedState } from "./run-delivery.js";
+import type { RunDeliveryQueueItem } from "./run-delivery-format.js";
 import type { AppStateStore } from "./state.js";
+import { deliveryIntent, stageRunDeliveries, UNBOUND, UNCONFIRMED } from "./run-delivery-intent.js";
+import { installConnectorConfirmBridge, respondConnectorConfirm } from "./connector-confirm-bridge.js";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
 const tokenStore: TokenCacheStorage = {
@@ -76,7 +81,7 @@ function queueItem(runId: string, nextAttemptAt = now) {
 
 function connectorQueueItem(
   runId: string,
-  connectorId: "slack",
+  connectorId: "teams" | "outlook" | "slack" | "discord",
   nextAttemptAt = now,
 ) {
   return {
@@ -93,14 +98,29 @@ async function readJson(path: string): Promise<Record<string, unknown>> {
   return JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
 }
 
-async function writeJson(path: string, value: unknown): Promise<void> {
+async function writeQueuedState(path: string, value: unknown): Promise<void> {
+  const state = value as RunDeliveryPersistedState;
+  for (const item of state.runDeliveryQueue ?? []) {
+    if (item.binding) continue;
+    const run = state.runs.find(r => r.id === item.runId)!;
+    item.binding = deliveryIntent(state, run, item.connectorId)?.binding;
+    item.phase = "pending";
+  }
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+}
+
+function appendStepTo(state: RunDeliveryPersistedState, runId: string, step: Parameters<RunDeliveryHost["appendRunStep"]>[1]) {
+  const run = state.runs.find(run => run.id === runId)!;
+  const id = `step_delivery_${runId}_${run.steps.length}`;
+  run.steps.push({ ...step, id, runId, startedAt: now });
+  return id;
 }
 
 function createStore(input: {
   statePath: string;
   sendMessage: (args: { to?: string; text: string }) => Promise<{ messageId: string }>;
   disconnect?: () => Promise<WhatsAppWebStatus>;
+  restore?: () => Promise<WhatsAppWebStatus>;
 }): AppStateStore {
   const connected: WhatsAppWebStatus = {
     state: "connected",
@@ -113,7 +133,7 @@ function createStore(input: {
     statsApiUrl: "",
     whatsAppWebClientFactory: () => ({
       getStatus: () => connected,
-      restoreSession: async () => connected,
+      restoreSession: input.restore ?? (async () => connected),
       startLogin: async () => connected,
       disconnect:
         input.disconnect ??
@@ -132,12 +152,307 @@ function createStore(input: {
   });
 }
 
+describe("delivery response deadlines", () => {
+  for (const connector of ["teams", "outlook", "slack", "discord"] as const) {
+    it(`continues the ${connector} queue without repeating uncertain sends`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const account = { homeAccountId: "home", tenantId: "tenant-1", username: "admin@example.test" };
+      // Outlook only needs HTTP 202. The other send APIs return a message reference.
+      const ids = ["slow-marker", "slow-success", "slow-error", "service-error", "mixed-connection-errors"];
+      if (connector !== "outlook") ids.push("missing-reference");
+      ids.push("next");
+      const runs = ids.map((id) => ({
+        ...completedRun(id), tenantId: account.tenantId,
+      }));
+      let state: RunDeliveryPersistedState = {
+        runs,
+        tenants: [{ ...account, id: account.tenantId, displayName: "Example", addedAt: now }],
+        installedAgents: [deliveryAgentWith({ [connector]: { enabled: true } })],
+        connectors: {
+          teams: { config: { defaultTeamId: "team", defaultChannelId: "channel" } },
+          outlook: { config: { defaultRecipients: "fixture@example.test" } },
+          slack: { config: { defaultChannel: "C123" } },
+          discord: { config: {} },
+        },
+      };
+      for (const run of runs) stageRunDeliveries(state, run);
+      const posted: string[] = [];
+      let serialized = Promise.resolve();
+      const host = {
+        notify: () => undefined,
+        read: async () => state,
+        write: async (next: RunDeliveryPersistedState) => {
+          if (next.runDeliveryQueue?.some(item => item.runId === "slow-marker" && item.phase === "sending")) {
+            // Let the connector's deadline win while the durable dispatch
+            // marker is still being written. The transport must never start.
+            t.mock.timers.tick(30_001);
+            await new Promise<void>(resolve => setImmediate(resolve));
+          }
+          state = next;
+        },
+        serialize: <T>(task: () => Promise<T>) => {
+          const result = serialized.then(task);
+          serialized = result.then(() => undefined, () => undefined);
+          return result;
+        },
+        appendRunStep: async (...args: Parameters<RunDeliveryHost["appendRunStep"]>) => appendStepTo(state, ...args),
+        finishRunStep: () => assert.fail("Uncertain sends and acknowledgements must update the queue and step together."),
+        appendRunLog: async () => undefined,
+        msalClientForTenant: () => ({
+          getTokenCache: () => ({ getAllAccounts: async () => [account] }),
+          acquireTokenSilent: async ({ scopes }: { scopes: string[] }) => ({
+            account, scopes, accessToken: "fixture", tenantId: account.tenantId,
+            expiresOn: new Date(Date.now() + 3_600_000),
+          }),
+        }),
+        connectorSecretsFor: () => ({
+          get: async (key: string) => key === "webhookUrl" ? "https://discord.com/api/webhooks/fixture" : "fixture",
+        }),
+        connectorTransport: (_tenant: string, { runId }: { runId: string }) => ({
+          fetch: async (_url: string, init?: RequestInit) => {
+            posted.push(runId);
+            const payload = { ok: true, id: "message", webUrl: "https://teams.example.test/m", channel: "C123", ts: "1.2" };
+            if (runId === "next") return Response.json(payload);
+            if (runId === "mixed-connection-errors") {
+              throw new TypeError("fetch failed", { cause: Object.assign(new AggregateError([
+                Object.assign(new Error(), { code: "ECONNREFUSED" }),
+                Object.assign(new Error(), { code: "ECONNRESET" }),
+              ]), { code: "ECONNREFUSED" }) });
+            }
+            if (runId === "service-error") return new Response("sensitive connector response", { status: 503 });
+            if (runId === "missing-reference") return Response.json(null);
+            // Advance only once the client starts reading after receiving headers.
+            const body = new ReadableStream<Uint8Array>({
+              pull(controller) {
+                t.mock.timers.tick(30_001);
+                // Simulate an injected fetch whose error body ignores the abort.
+                if (runId === "slow-error") return;
+                if (init?.signal?.aborted) controller.error(init.signal.reason);
+                else {
+                  controller.enqueue(new TextEncoder().encode(JSON.stringify(payload)));
+                  controller.close();
+                }
+              },
+            }, { highWaterMark: 0 });
+            const success = connector === "outlook" ? 202 : 200;
+            return new Response(body, { status: runId === "slow-error" ? 502 : success });
+          },
+        }),
+      };
+      const service = new RunDeliveryService(host as unknown as RunDeliveryHost);
+      await service.processPendingRunDeliveries();
+      await new RunDeliveryService(host as unknown as RunDeliveryHost).processPendingRunDeliveries();
+      assert.deepEqual(posted, ids.filter(id => id !== "slow-marker"));
+      assert.deepEqual(state.runDeliveryQueue?.map(item => item.runId), ids.slice(0, -1));
+      for (const run of state.runs) {
+        assert.equal(run.steps.length, 1);
+        const step = run.steps[0];
+        assert.ok(step.finishedAt);
+        if (run.id === "next") {
+          assert.equal(step.status, "completed");
+          continue;
+        }
+        assert.equal(step.status, "failed");
+        assert.equal(step.deliveryIssue, "unconfirmed");
+        const detail = step.detail ?? "";
+        assert.ok(detail.endsWith(UNCONFIRMED));
+        if (run.id === "service-error") assert.match(detail, /HTTP 503/);
+        if (run.id.startsWith("slow-")) assert.match(detail, /timed out.*before resending/);
+        const item: RunDeliveryQueueItem | undefined = state.runDeliveryQueue?.find(row => row.runId === run.id);
+        assert.equal(item?.stepId, step.id);
+        assert.equal(item?.phase, "review");
+      }
+      assert.doesNotMatch(JSON.stringify(state), /sensitive connector response/);
+    });
+  }
+});
+
+describe("delivery recovery", () => {
+  for (const stage of ["dispatch", "completed", "legacy dispatch", "legacy completed"] as const) {
+    it(`does not repeat a report after restarting at ${stage}`, async (t) => {
+      const dir = await mkdtemp(join(tmpdir(), "openadminos-delivery-reopen-"));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const statePath = join(dir, "state.json");
+      await writeQueuedState(statePath, {
+        activeProviderId: "ollama",
+        installedAgents: [deliveryAgent({ enabled: true, useDefaultRecipient: true })],
+        runs: [completedRun("first")],
+        tenants: [],
+        connectors: { "whatsapp-web": { config: {} } },
+        runDeliveryQueue: [{ ...queueItem("first"), attempts: 2 }],
+      });
+      let interrupted!: RunDeliveryPersistedState;
+      let sends = 0;
+      const sendMessage = async () => {
+        sends++;
+        interrupted = JSON.parse(await readFile(statePath, "utf8"));
+        return { messageId: "accepted" };
+      };
+      const store = createStore({ statePath, sendMessage });
+      try {
+        await store.processPendingRunDeliveries();
+      } finally {
+        store.close();
+      }
+      const step = interrupted.runs[0].steps.at(-1)!;
+      const item = interrupted.runDeliveryQueue![0];
+      assert.equal(item.stepId, step.id);
+      assert.equal(item.phase, "sending");
+      assert.equal(item.attempts, 3);
+      const completed = stage.endsWith("completed");
+      const legacy = stage.startsWith("legacy");
+      if (completed) {
+        step.status = "completed";
+        step.detail = "Report accepted.";
+      }
+      // Older versions saved the step ID without a binding or phase. Use a
+      // different label to prove recovery uses the ID, even after copy changes.
+      if (legacy) {
+        step.label = "Send report";
+        delete item.binding;
+        delete item.phase;
+        delete item.stepId;
+        Object.assign(item, { sendingStepId: step.id });
+      }
+      await writeFile(statePath, JSON.stringify(interrupted));
+      const reopened = createStore({ statePath, sendMessage });
+      try {
+        await reopened.recoverInterruptedRuns();
+        await reopened.processPendingRunDeliveries();
+        const state = JSON.parse(await readFile(statePath, "utf8")) as RunDeliveryPersistedState;
+        const run = state.runs[0];
+        assert.equal(sends, 1);
+        if (completed || legacy) {
+          assert.equal(state.runDeliveryQueue, undefined);
+        } else {
+          assert.equal(state.runDeliveryQueue?.[0].phase, "review");
+          assert.equal(state.runDeliveryQueue?.[0].stepId, step.id);
+        }
+        assert.equal(run.steps.length, 1);
+        assert.equal(run.steps[0].id, step.id);
+        assert.equal(run.steps[0].status, completed ? "completed" : "failed");
+        assert.equal(run.steps[0].detail, completed ? "Report accepted." : legacy ? UNBOUND : UNCONFIRMED);
+        if (!completed) {
+          assert.equal(run.steps[0].deliveryIssue, legacy ? "unbound" : "unconfirmed");
+          assert.equal(run.logs.at(-1)?.message, run.steps[0].detail);
+        }
+      } finally {
+        reopened.close();
+      }
+    });
+  }
+
+  for (const fault of [
+    "connection refused", "rate limited", "save acknowledgement", "persistently fail acknowledgement",
+    "refusal then failed log", "refusal then failed retry save",
+  ] as const) {
+    it(`retries only known rejections and continues the queue after ${fault}`, async () => {
+      const runs = ["first", "next"].map(id => ({ ...completedRun(id), tenantId: "tenant-1" }));
+      let state: RunDeliveryPersistedState = {
+        runs, tenants: [{ id: "tenant-1", displayName: "Example", username: "admin@example.test", homeAccountId: "home", addedAt: now }],
+        installedAgents: [deliveryAgentWith({ slack: { enabled: true } })],
+        connectors: { slack: { config: { defaultChannel: "C123" } } },
+      };
+      for (const run of runs) stageRunDeliveries(state, run);
+      const requests: string[] = [];
+      const logs: string[] = [];
+      const updates: Array<{ id: string; status: string; logCount: number }> = [];
+      let failed = false;
+      let acknowledgementSaves = 0;
+      const unexpected = () => assert.fail("Slack delivery must only use its connector.");
+      const host: RunDeliveryHost = {
+        getAppState: unexpected,
+        msalClientForTenant: unexpected,
+        openBrowser: unexpected,
+        whatsAppWebClient: unexpected,
+        notify: (id) => {
+          updates.push({ id, status: state.runs.find(run => run.id === id)!.steps.at(-1)!.status, logCount: logs.length });
+        },
+        read: async () => structuredClone(state),
+        write: async (next) => {
+          if (state.runs[0].steps[0]?.status === "running" && next.runs[0].steps[0]?.status === "completed") {
+            acknowledgementSaves++;
+            if (fault === "persistently fail acknowledgement" || (fault === "save acknowledgement" && !failed)) {
+              failed = true;
+              throw new Error("Cannot save the accepted delivery and log.");
+            }
+          }
+          if (!failed && fault === "refusal then failed retry save" &&
+              next.runDeliveryQueue?.some(item => item.runId === "first" && item.lastError)) {
+            failed = true;
+            throw new Error("Cannot save retry.");
+          }
+          state = structuredClone(next);
+        },
+        serialize: async (task) => task(),
+        appendRunStep: async (id, step) => appendStepTo(state, id, step),
+        finishRunStep: async () => assert.fail("Persist the delivery outcome together with the queue decision."),
+        appendRunLog: async (_id, _level, message) => {
+          if (!failed && fault === "refusal then failed log") {
+            failed = true;
+            throw new Error("Cannot save log.");
+          }
+          logs.push(message);
+        },
+        connectorSecretsFor: () => ({ get: async () => "fixture", set: async () => {}, remove: async () => {} }),
+        connectorTransport: (_tenant, audit) => ({
+          assertEgress: () => {},
+          fetch: async () => {
+            requests.push(audit!.runId);
+            if (requests.length === 1 && (fault === "connection refused" || fault.startsWith("refusal"))) {
+              throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) });
+            }
+            if (requests.length === 1 && fault === "rate limited") return new Response(null, { status: 429 });
+            return Response.json({ ok: true, channel: "C123", ts: "1.2" });
+          },
+        }),
+      };
+      await new RunDeliveryService(host).processPendingRunDeliveries();
+      assert.deepEqual(requests, ["first", "next"]);
+      const retry = !fault.endsWith("acknowledgement");
+      const review = fault === "persistently fail acknowledgement";
+      if (retry) {
+        assert.deepEqual(updates[0], { id: "first", status: "failed", logCount: 0 });
+        if (fault.startsWith("refusal")) assert.ok(failed);
+        assert.equal(state.runs[0].steps[0].status, "failed");
+        assert.ok(state.runs[0].steps[0].finishedAt);
+        assert.equal(state.runDeliveryQueue?.length, 1);
+        const pending = state.runDeliveryQueue![0];
+        assert.equal(pending.phase, "pending");
+        assert.equal(pending.stepId, undefined);
+        assert.equal(pending.binding, deliveryIntent(state, state.runs[0], "slack")?.binding);
+        assert.match(pending.lastError ?? "", /could not connect|rate-limited/);
+        assert.equal(pending.attempts, 1);
+        pending.nextAttemptAt = now;
+      } else {
+        assert.ok(failed);
+        assert.equal(acknowledgementSaves, 2);
+        if (!review) {
+          assert.equal(state.runDeliveryQueue, undefined);
+          assert.equal(state.runs[0].logs.length, 1);
+          assert.equal(state.runs[0].logs[0].level, "info");
+        }
+      }
+      await new RunDeliveryService(host).processPendingRunDeliveries();
+      assert.deepEqual(requests, retry ? ["first", "next", "first"] : ["first", "next"]);
+      if (review) {
+        assert.equal(state.runDeliveryQueue?.length, 1);
+        assert.equal(state.runDeliveryQueue?.[0].phase, "review");
+        assert.equal(state.runs[0].steps[0].deliveryIssue, "unconfirmed");
+      } else {
+        assert.equal(state.runDeliveryQueue, undefined);
+      }
+      assert.deepEqual(state.runs.map(run => run.steps.at(-1)?.status), [review ? "failed" : "completed", "completed"]);
+    });
+  }
+});
+
 describe("post-run WhatsApp delivery", () => {
   it("sends queued run reports and appends activity plus audit metadata", async () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-delivery-success-"));
     const statePath = join(dir, "state.json");
     const sent: Array<{ to?: string; text: string }> = [];
-    await writeJson(statePath, {
+    await writeQueuedState(statePath, {
       activeProviderId: "ollama",
       installedAgents: [
         deliveryAgent({ enabled: true, useDefaultRecipient: true }),
@@ -189,7 +504,7 @@ describe("post-run WhatsApp delivery", () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-delivery-implicit-self-"));
     const statePath = join(dir, "state.json");
     const sent: Array<{ to?: string; text: string }> = [];
-    await writeJson(statePath, {
+    await writeQueuedState(statePath, {
       activeProviderId: "ollama",
       installedAgents: [
         deliveryAgent({ enabled: true, useDefaultRecipient: true }),
@@ -229,7 +544,7 @@ describe("post-run WhatsApp delivery", () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-delivery-skip-"));
     const statePath = join(dir, "state.json");
     let sendCount = 0;
-    await writeJson(statePath, {
+    await writeQueuedState(statePath, {
       activeProviderId: "ollama",
       installedAgents: [
         deliveryAgent({
@@ -299,7 +614,7 @@ describe("post-run WhatsApp delivery", () => {
       set: async () => undefined,
       remove: async () => undefined,
     };
-    await writeJson(statePath, {
+    await writeQueuedState(statePath, {
       activeProviderId: "ollama",
       installedAgents: [
         deliveryAgentWith({
@@ -362,7 +677,7 @@ describe("post-run WhatsApp delivery", () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-delivery-retry-"));
     const statePath = join(dir, "state.json");
     let attempts = 0;
-    await writeJson(statePath, {
+    await writeQueuedState(statePath, {
       activeProviderId: "ollama",
       installedAgents: [
         deliveryAgent({ enabled: true, useDefaultRecipient: true }),
@@ -382,11 +697,12 @@ describe("post-run WhatsApp delivery", () => {
     });
     const store = createStore({
       statePath,
-      sendMessage: async () => {
+      restore: async () => {
         attempts += 1;
         if (attempts === 1) throw new Error("Temporary WhatsApp failure.");
-        return { messageId: "wa-retry" };
+        return { state: "connected", message: "Ready." };
       },
+      sendMessage: async () => ({ messageId: "wa-retry" }),
     });
 
     try {
@@ -398,7 +714,7 @@ describe("post-run WhatsApp delivery", () => {
       assert.equal(queue[0]?.lastError, "Temporary WhatsApp failure.");
 
       queue[0] = { ...queue[0], nextAttemptAt: "2020-01-01T07:59:00.000Z" };
-      await writeJson(statePath, { ...state, runDeliveryQueue: queue });
+      await writeQueuedState(statePath, { ...state, runDeliveryQueue: queue });
 
       await store.processPendingRunDeliveries();
       state = await readJson(statePath);
@@ -415,7 +731,7 @@ describe("post-run WhatsApp delivery", () => {
   it("clears stale WhatsApp targets and queued WhatsApp deliveries on disconnect", async () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-delivery-disconnect-"));
     const statePath = join(dir, "state.json");
-    await writeJson(statePath, {
+    await writeQueuedState(statePath, {
       activeProviderId: "ollama",
       installedAgents: [
         deliveryAgent({
@@ -485,7 +801,7 @@ describe("reports of a run with no organization (review round 1)", () => {
         headers: { "content-type": "application/json" },
       });
     }) as typeof fetch;
-    await writeJson(statePath, {
+    await writeQueuedState(statePath, {
       activeProviderId: "ollama",
       installedAgents: [deliveryAgentWith({ slack: { enabled: true, useDefaultChannel: true } })],
       runs: [completedRun("run-noorg")],
@@ -528,7 +844,7 @@ describe("reports of a run with no organization (review round 1)", () => {
         calls += 1;
         throw new Error("No request may be sent.");
       }) as typeof fetch;
-      await writeJson(statePath, {
+      await writeQueuedState(statePath, {
         activeProviderId: "ollama",
         installedAgents: [deliveryAgentWith({ [connectorId]: { enabled: true, useDefaultTarget: true, useDefaultRecipients: true } })],
         runs: [completedRun("run-noorg")],
@@ -557,7 +873,7 @@ describe("direct Teams and Outlook delivery of a run with no organization (Muse 
   it("uses the designed skip instead of a failed step", async () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-delivery-direct-"));
     const statePath = join(dir, "state.json");
-    await writeJson(statePath, {
+    await writeQueuedState(statePath, {
       activeProviderId: "ollama",
       installedAgents: [deliveryAgentWith({ teams: { enabled: true, useDefaultTarget: true }, outlook: { enabled: true, useDefaultRecipients: true } })],
       runs: [completedRun("run-noorg")],
@@ -667,7 +983,7 @@ describe("delivery decision parity with the destination list (review round 4)", 
         });
       }) as typeof fetch;
       const agent = deliveryAgentWith(fixture.delivery);
-      await writeJson(statePath, {
+      await writeQueuedState(statePath, {
         activeProviderId: "ollama",
         installedAgents: [agent],
         runs: [{ ...completedRun("run-parity"), ...(fixture.tenantId ? { tenantId: fixture.tenantId } : {}) }],
@@ -710,6 +1026,208 @@ describe("delivery decision parity with the destination list (review round 4)", 
         store.close();
         await rm(dir, { recursive: true, force: true });
       }
+    });
+  }
+});
+
+describe("report delivery ownership and recovery", () => {
+  function pending(): RunDeliveryPersistedState {
+    const run = completedRun("run-recovery");
+    const state: RunDeliveryPersistedState = {
+      installedAgents: [deliveryAgent({ enabled: true, useDefaultRecipient: true })],
+      runs: [run], tenants: [],
+    };
+    stageRunDeliveries(state, run);
+    stageRunDeliveries(state, run);
+    assert.equal(state.runDeliveryQueue?.length, 1);
+    return state;
+  }
+
+  for (const change of [false, true]) {
+    it(`never replays a send abandoned before acknowledgement (destination changed: ${change})`, async t => {
+      const dir = await mkdtemp(join(tmpdir(), "openadminos-report-abandoned-"));
+      const statePath = join(dir, "state.json");
+      const state = pending();
+      state.runDeliveryQueue![0]!.attempts = 2;
+      await writeFile(statePath, JSON.stringify(state));
+      const sent: string[] = [];
+      let snapshot = "";
+      const sendMessage = async ({ to }: { to?: string }) => {
+        snapshot = await readFile(statePath, "utf8");
+        sent.push(to ?? "");
+        throw new Error("Lost acknowledgement with sensitive details.");
+      };
+      const first = createStore({ statePath, sendMessage });
+      t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+      try {
+        await first.processPendingRunDeliveries();
+        const interrupted = JSON.parse(snapshot) as RunDeliveryPersistedState;
+        assert.equal(interrupted.runDeliveryQueue?.[0]?.phase, "sending");
+        assert.equal(interrupted.runDeliveryQueue?.[0]?.attempts, 3);
+        assert.equal(interrupted.runDeliveryQueue?.[0]?.stepId, interrupted.runs[0]?.steps[0]?.id);
+        assert.equal(interrupted.runs[0]?.steps[0]?.status, "running");
+        assert.doesNotMatch(await readFile(statePath, "utf8"), /sensitive details/);
+      } finally { first.close(); }
+      // Restore the exact bytes that were on disk when the connector accepted.
+      await writeFile(statePath, snapshot);
+      const reopened = createStore({ statePath, sendMessage });
+      t.after(() => reopened.close());
+      if (change) await reopened.updateAgentWhatsAppWebDelivery("delivery-agent", {
+        enabled: true, useDefaultRecipient: false, recipient: "new-group@g.us", recipientType: "group", recipientLabel: "New group",
+      });
+      await reopened.processPendingRunDeliveries();
+      await reopened.processPendingRunDeliveries();
+      const recovered = JSON.parse(await readFile(statePath, "utf8")) as RunDeliveryPersistedState;
+      assert.deepEqual(sent, ["self"]);
+      assert.equal(recovered.runDeliveryQueue?.[0]?.phase, "review");
+      assert.equal(recovered.runs[0]?.steps.length, 1);
+      const step = recovered.runs[0]!.steps[0]!;
+      assert.equal(step.status, "failed");
+      assert.equal(step.detail, UNCONFIRMED);
+      assert.equal(step.deliveryIssue, "unconfirmed");
+      assert.ok(step.finishedAt);
+      assert.doesNotMatch(JSON.stringify([recovered.runDeliveryQueue, recovered.runs[0]?.logs]), /new-group@g.us/);
+      if (change) await assert.rejects(reopened.reviewRunDelivery("run-recovery", step.id), /changed/);
+    });
+  }
+
+  it("keeps a cancelled review on hold and sends the reviewed report once on approval", async t => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-report-review-"));
+    const statePath = join(dir, "state.json");
+    await writeFile(statePath, JSON.stringify(pending()));
+    const sent: Array<{ to?: string; text: string }> = [];
+    const store = createStore({ statePath, sendMessage: async args => {
+      sent.push(args);
+      if (sent.length === 1) throw new Error("Delivery timed out.");
+      return { messageId: "accepted" };
+    } });
+    const bridge = { connectorNameLookup: (id: string) => id, connectorConfigLookup: () => ({}) };
+    t.after(async () => {
+      installConnectorConfirmBridge({ ...bridge, getMainWindow: () => null });
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+    await store.processPendingRunDeliveries();
+    const before = JSON.parse(await readFile(statePath, "utf8")) as RunDeliveryPersistedState;
+    const step = before.runs[0]!.steps[0]!;
+    assert.equal(step.deliveryIssue, "unconfirmed");
+    const requests: PendingConnectorConfirmation[] = [];
+    let approved = false;
+    installConnectorConfirmBridge({
+      ...bridge,
+      getMainWindow: () => ({
+        isDestroyed: () => false, webContents: { send(_channel: string, request: PendingConnectorConfirmation) {
+          requests.push(request);
+          respondConnectorConfirm(request.requestId, approved ? { approved: true } : { approved: false, reason: "Cancelled" });
+        } },
+      }) as never,
+    });
+    await store.reviewRunDelivery(step.runId, step.id);
+    assert.equal(sent.length, 1);
+    assert.equal(requests[0]?.reportResend, true);
+    assert.equal(requests[0]?.bodyPreview, sent[0]?.text);
+    assert.equal(requests[0]?.targetLabel, "My WhatsApp");
+    approved = true;
+    await store.reviewRunDelivery(step.runId, step.id);
+    assert.equal(sent.length, 2);
+    assert.deepEqual(sent[1], sent[0]);
+    const after = JSON.parse(await readFile(statePath, "utf8")) as RunDeliveryPersistedState;
+    assert.equal(after.runDeliveryQueue, undefined);
+    assert.equal(after.runs.length, 1);
+    assert.equal(after.runs[0]?.steps[0]?.deliveryIssue, undefined);
+    assert.equal(after.runs[0]?.steps[1]?.status, "completed");
+    await assert.rejects(store.reviewRunDelivery(step.runId, step.id), /no longer waiting/);
+    assert.equal(sent.length, 2);
+  });
+
+  it("retries a definite rate-limit rejection but holds an ambiguous Slack error", async t => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-report-network-"));
+    const statePath = join(dir, "state.json");
+    const run = completedRun("run-network");
+    const state: RunDeliveryPersistedState = {
+      installedAgents: [deliveryAgentWith({ slack: { enabled: true, useDefaultChannel: true } })],
+      connectors: { slack: { config: { defaultChannel: "C123", defaultChannelLabel: "#reports" } } },
+      runs: [run], tenants: [],
+    };
+    stageRunDeliveries(state, run);
+    await writeFile(statePath, JSON.stringify(state));
+    const originalFetch = globalThis.fetch;
+    let sends = 0;
+    globalThis.fetch = async () => {
+      sends++;
+      return new Response("sensitive response", { status: sends === 1 ? 429 : 503 });
+    };
+    const store = createTestAppStateStore({
+      filePath: statePath, userDataPath: dir, statsApiUrl: "", tokenStore,
+      connectorSecretsFor: () => ({ get: async () => "xoxb-test", set: async () => {}, remove: async () => {} }),
+    });
+    t.after(async () => { globalThis.fetch = originalFetch; store.close(); await rm(dir, { recursive: true, force: true }); });
+    await store.processPendingRunDeliveries();
+    const retry = JSON.parse(await readFile(statePath, "utf8")) as RunDeliveryPersistedState;
+    assert.equal(retry.runDeliveryQueue?.[0]?.phase, "pending");
+    assert.equal(retry.runDeliveryQueue?.[0]?.attempts, 1);
+    retry.runDeliveryQueue![0]!.nextAttemptAt = now;
+    await writeFile(statePath, JSON.stringify(retry));
+    await store.processPendingRunDeliveries();
+    await store.processPendingRunDeliveries();
+    const raw = await readFile(statePath, "utf8");
+    assert.equal(sends, 2);
+    assert.equal(JSON.parse(raw).runDeliveryQueue[0].phase, "review");
+    assert.doesNotMatch(raw, /sensitive response|xoxb-test/);
+  });
+
+  it("rechecks the destination after the review opens", async t => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-report-changed-"));
+    const statePath = join(dir, "state.json");
+    await writeFile(statePath, JSON.stringify(pending()));
+    let sent = 0;
+    const store = createStore({ statePath, sendMessage: async () => { sent++; throw new Error("Delivery timed out."); } });
+    const bridge = { connectorNameLookup: (id: string) => id, connectorConfigLookup: () => ({}) };
+    t.after(async () => {
+      installConnectorConfirmBridge({ ...bridge, getMainWindow: () => null });
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+    await store.processPendingRunDeliveries();
+    const before = JSON.parse(await readFile(statePath, "utf8")) as RunDeliveryPersistedState;
+    const step = before.runs[0]!.steps[0]!;
+    let resolve!: (request: PendingConnectorConfirmation) => void;
+    const opened = new Promise<PendingConnectorConfirmation>(accept => { resolve = accept; });
+    installConnectorConfirmBridge({ ...bridge, getMainWindow: () => ({
+      isDestroyed: () => false, webContents: { send: (_channel: string, request: PendingConnectorConfirmation) => resolve(request) },
+    }) as never });
+    const review = store.reviewRunDelivery(step.runId, step.id);
+    const request = await opened;
+    await store.setConnectorConfig("whatsapp-web", { defaultRecipient: "other@g.us" });
+    respondConnectorConfirm(request.requestId, { approved: true });
+    await assert.rejects(review, /changed/);
+    assert.equal(sent, 1);
+  });
+
+  for (const cause of ["legacy", "destination", "connector account", "report"] as const) {
+    it(`stops a pending report when the original intent cannot be verified (${cause})`, async t => {
+      const dir = await mkdtemp(join(tmpdir(), "openadminos-report-hold-"));
+      const statePath = join(dir, "state.json");
+      const state = pending();
+      if (cause === "legacy") {
+        delete state.runDeliveryQueue![0]!.binding;
+        state.runs[0]!.steps = [{
+          runId: "run-recovery", id: "step_delivery_old", label: "Send run report to WhatsApp", status: "running", startedAt: now,
+        }];
+      }
+      if (cause === "destination") state.connectors = { "whatsapp-web": { config: { defaultRecipient: "changed@g.us" } } };
+      if (cause === "report") state.runs[0]!.summary = "New report";
+      await writeFile(statePath, JSON.stringify(state));
+      let calls = 0;
+      const store = createStore({ statePath, sendMessage: async () => { calls++; return { messageId: "unexpected" }; } });
+      t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+      if (cause === "connector account") await store.startWhatsAppWebLogin();
+      await store.processPendingRunDeliveries();
+      const after = JSON.parse(await readFile(statePath, "utf8")) as RunDeliveryPersistedState;
+      assert.equal(calls, 0);
+      assert.equal(after.runDeliveryQueue, undefined);
+      assert.equal(after.runs[0]?.steps.length, 1);
+      assert.equal(after.runs[0]?.steps[0]?.deliveryIssue, cause === "legacy" ? "unbound" : "changed");
     });
   }
 });

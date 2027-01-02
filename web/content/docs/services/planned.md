@@ -5,7 +5,7 @@ description: "Exchange, Teams, SharePoint and Jamf Pro are planned services. Wha
 
 # Planned Services
 
-OpenAdminOS connects Microsoft 365 one service at a time, starting with [Intune](../generated/services/intune.md), [Entra](../generated/services/entra.md) and [Defender](../generated/services/defender.md). Exchange, Teams and SharePoint are planned, and so is Jamf Pro, the first service outside Microsoft 365. There are no dates.
+The Microsoft 365 connection supports [Intune](../generated/services/intune.md), [Entra](../generated/services/entra.md) and [Defender](../generated/services/defender.md). Exchange, Teams, SharePoint and Jamf Pro administration are planned. [Splashtop](splashtop.md) and [Sophos Central](sophos-central.md) already have separate service connections. A [Teams delivery connector](../connectors/README.md) can send reports to a channel without giving Chat administrative access to Teams.
 
 Planned means:
 

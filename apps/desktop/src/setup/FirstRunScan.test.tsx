@@ -215,7 +215,7 @@ describe("first-launch model scan screen", () => {
     expect(radio("Ollama")).toBeChecked();
     expect(radio("Claude Code")).not.toBeChecked();
     expect(within(group).getByText("Prompts leave this device through Claude Code; location set by your account")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Start Ollama and open Chat" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start Ollama and continue" })).toBeInTheDocument();
     expect(screen.getByText("Ollama keeps running after you quit OpenAdminOS.")).toBeInTheDocument();
     // One filled button; the rest are quiet links.
     expect(container.querySelectorAll("[data-variant='primary'], .btn-primary").length).toBeLessThanOrEqual(1);
@@ -262,7 +262,7 @@ describe("first-launch model scan screen", () => {
     expect(radio("Ollama")).toBeChecked();
   });
 
-  it("names a ready local model large, says prompts and responses stay on this device and opens Chat", async () => {
+  it("names a ready local model large, says prompts and responses stay on this device and continues to Microsoft 365", async () => {
     const user = userEvent.setup();
     const local = [probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Ready", models: ["openadminos/openadmin-8b:latest"], hasOpenAdmin8B: true })];
     const { bridge, finish } = scanBridge({ kind: "local-selected", providerId: "ollama", model: "openadminos/openadmin-8b:latest" }, local);
@@ -272,7 +272,10 @@ describe("first-launch model scan screen", () => {
 
     expect(await screen.findByRole("heading", { name: "OpenAdmin 8B is ready on this device" })).toBeInTheDocument();
     expect(screen.getAllByText(MODEL_SCAN_COPY.localPrompts).length).toBeGreaterThan(0);
-    await user.click(screen.getByRole("button", { name: MODEL_SCAN_COPY.openChat }));
+    expect(screen.queryByRole("button", { name: "Open Chat" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { name: MICROSOFT_STEP_COPY.title })).toBeVisible();
+    expect(within(screen.getByRole("banner")).getByRole("button", { name: "Finish later" })).toBeVisible();
     await waitFor(() => expect(bridge.completeFirstRunScan).toHaveBeenCalledOnce());
     expect(bridge.setActiveProvider).not.toHaveBeenCalled();
     expect(bridge.setActiveProviderAndModel).not.toHaveBeenCalled();
@@ -291,7 +294,7 @@ describe("first-launch model scan screen", () => {
     await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.title });
     await finish();
 
-    await user.click(await screen.findByRole("button", { name: "Start Ollama and open Chat" }));
+    await user.click(await screen.findByRole("button", { name: "Start Ollama and continue" }));
     await waitFor(() => expect(bridge.startLocalRuntime).toHaveBeenCalledWith("ollama"));
     await waitFor(() => expect(bridge.setActiveProviderAndModel).toHaveBeenCalledWith("ollama", "openadminos/openadmin-8b:latest"));
     await leaveMicrosoftStep(user);
@@ -308,7 +311,7 @@ describe("first-launch model scan screen", () => {
     renderGate(bridge);
     await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.title });
     await finish();
-    await user.click(await screen.findByRole("button", { name: "Start Ollama and open Chat" }));
+    await user.click(await screen.findByRole("button", { name: "Start Ollama and continue" }));
     expect(await screen.findByRole("region", { name: "Recommended for this device" })).toBeVisible();
     expect(within(screen.getByRole("radiogroup")).getByText("No model yet")).toBeInTheDocument();
     expect(bridge.completeFirstRunScan).not.toHaveBeenCalled();
@@ -326,11 +329,11 @@ describe("first-launch model scan screen", () => {
     await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.title });
     await finish();
 
-    await user.click(await screen.findByRole("button", { name: "Start Ollama and open Chat" }));
+    await user.click(await screen.findByRole("button", { name: "Start Ollama and continue" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Ollama did not answer within 12 seconds. Start it yourself with ollama serve, then scan again.");
     expect(alert.closest("[data-provider]")).toHaveAttribute("data-provider", "ollama");
-    expect(screen.getByRole("button", { name: "Start Ollama and open Chat" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Start Ollama and continue" })).toBeEnabled();
   });
 
   it("keeps the stopped runtime's Start button primary when switching from model setup", async () => {
@@ -342,14 +345,14 @@ describe("first-launch model scan screen", () => {
     renderGate(bridge);
     await finish();
 
-    const start = await screen.findByRole("button", { name: "Start Ollama and open Chat" });
+    const start = await screen.findByRole("button", { name: "Start Ollama and continue" });
     expect(start).toHaveAttribute("data-variant", "primary");
     expect(screen.queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
     await user.click(radio("LM Studio"));
     expect(screen.getByRole("region", { name: "Recommended for this device" })).toBeVisible();
     await user.click(radio("Ollama"));
     expect(screen.queryByRole("region", { name: "Recommended for this device" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Start Ollama and open Chat" })).toHaveAttribute("data-variant", "primary");
+    expect(screen.getByRole("button", { name: "Start Ollama and continue" })).toHaveAttribute("data-variant", "primary");
   });
 
   it.each([
@@ -519,7 +522,7 @@ describe("first-launch model scan screen", () => {
     await finish();
     await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.chooseTitle });
     await user.click(radio("LM Studio"));
-    await user.click(screen.getByRole("button", { name: "Start LM Studio and open Chat" }));
+    await user.click(screen.getByRole("button", { name: "Start LM Studio and continue" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("LM Studio was not found on this device. Start it yourself with lms server start, then scan again.");
     expect(alert.closest("[data-provider]")).toHaveAttribute("data-provider", "lm-studio");
@@ -572,6 +575,18 @@ describe("first-launch model scan screen", () => {
     expect(screen.getAllByText("Runs on this device. Your references get tool queries to learn.microsoft.com.").length).toBeGreaterThan(0);
   });
 
+  it("keeps the direct Chat action when scanning again from Settings", async () => {
+    const local = [probe("ollama", "Ollama", "local", "localhost:11434", { models: ["llama3.1"] })];
+    const { bridge, finish } = scanBridge({ kind: "local-ready", providerId: "ollama", model: "llama3.1" }, local, createMockAppState());
+    renderGate(bridge);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: MODEL_SCAN_COPY.scanAgain }));
+    await finish();
+    await user.click(await screen.findByRole("button", { name: "Open Chat" }));
+    expect(await screen.findByText("App content")).toBeVisible();
+    expect(bridge.completeFirstRunScan).not.toHaveBeenCalled();
+  });
+
   it("shows a ready model's capability warning in What ran", async () => {
     const warning = "Some model capabilities could not be verified. Ollama answered with a redirect to another address.";
     const probes = [probe("ollama", "Ollama", "local", "localhost:11434", {
@@ -587,12 +602,24 @@ describe("first-launch model scan screen", () => {
     expect(radio("Ollama").closest("label")).toHaveTextContent("Ready");
   });
 
+  it("offers one retry and one way to continue to Microsoft 365 if the scan fails", async () => {
+    const user = userEvent.setup();
+    const { bridge } = scanBridge({ kind: "nothing" });
+    vi.mocked(bridge.startModelScan!).mockRejectedValue(new Error("Scan unavailable"));
+    renderGate(bridge);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Scan unavailable");
+    expect(screen.getByRole("button", { name: MODEL_SCAN_COPY.scanAgain })).toBeVisible();
+    expect(screen.queryByRole("button", { name: MODEL_SCAN_COPY.continueToChat })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: MODEL_SCAN_COPY.continueWithoutModel }));
+    expect(await screen.findByRole("heading", { name: MICROSOFT_STEP_COPY.title })).toBeVisible();
+  });
+
   it("can be left before it settles, completing the first run without selecting anything (round 2, item N)", async () => {
     const user = userEvent.setup();
     const { bridge } = scanBridge({ kind: "nothing" });
     renderGate(bridge);
     await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.title });
-    await user.click(screen.getByRole("button", { name: MODEL_SCAN_COPY.continueToChat }));
+    await user.click(screen.getByRole("button", { name: MODEL_SCAN_COPY.continueSetup }));
     await waitFor(() => expect(bridge.completeFirstRunScan).toHaveBeenCalledOnce());
     await leaveMicrosoftStep(user);
     expect(await screen.findByText("App content")).toBeInTheDocument();
@@ -634,9 +661,9 @@ describe("first-launch model scan screen", () => {
     renderGate(bridge);
     await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.title });
     await finish();
-    await user.click(await screen.findByRole("button", { name: "Start Ollama and open Chat" }));
+    await user.click(await screen.findByRole("button", { name: "Start Ollama and continue" }));
     await waitFor(() => expect(bridge.startLocalRuntime).toHaveBeenCalledOnce());
-    for (const name of [MODEL_SCAN_COPY.continueWithoutModel, MODEL_SCAN_COPY.scanAgain, "Start Ollama and open Chat"]) {
+    for (const name of [MODEL_SCAN_COPY.continueWithoutModel, MODEL_SCAN_COPY.scanAgain, "Start Ollama and continue"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }
     expect(radio("Claude Code")).toBeDisabled();
@@ -654,7 +681,7 @@ describe("first-launch model scan screen", () => {
     await finish();
     await user.click(await screen.findByRole("button", { name: MODEL_SCAN_COPY.retryLabel("GitHub Copilot CLI") }));
     await waitFor(() => expect(bridge.retryModelScanProbe).toHaveBeenCalledOnce());
-    for (const name of [MODEL_SCAN_COPY.continueWithoutModel, "Start Ollama and open Chat"]) {
+    for (const name of [MODEL_SCAN_COPY.continueWithoutModel, "Start Ollama and continue"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }
     expect(radio("Claude Code")).toBeDisabled();
@@ -670,7 +697,7 @@ describe("first-launch model scan screen", () => {
     renderGate(bridge);
     await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.title });
     await finish();
-    await user.click(await screen.findByRole("button", { name: "Start Ollama and open Chat" }));
+    await user.click(await screen.findByRole("button", { name: "Start Ollama and continue" }));
     await waitFor(() => expect(bridge.startLocalRuntime).toHaveBeenCalledOnce());
     const retry = screen.getByRole("button", { name: MODEL_SCAN_COPY.retryLabel("GitHub Copilot CLI") });
     expect(retry).toBeDisabled();
@@ -685,7 +712,7 @@ describe("first-launch model scan screen", () => {
     vi.mocked(bridge.completeFirstRunScan!).mockImplementation(() => new Promise((resolve) => { complete = () => resolve(createMockAppState()); }));
     renderGate(bridge);
     await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.title });
-    const continueButton = screen.getByRole("button", { name: MODEL_SCAN_COPY.continueToChat });
+    const continueButton = screen.getByRole("button", { name: MODEL_SCAN_COPY.continueSetup });
     await user.click(continueButton);
     await waitFor(() => expect(continueButton).toBeDisabled());
     await user.click(continueButton);

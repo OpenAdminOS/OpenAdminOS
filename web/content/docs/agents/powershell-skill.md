@@ -45,7 +45,7 @@ After you add each version, its command opens **Review run** with your question 
 
 ## Limits and troubleshooting
 
-- **Missing PowerShell skill button.** Check [nightly builds](../getting-started/installation.md#nightly-builds) if your version lacks the skill.
+- **Missing PowerShell skill button.** Open **Agents** and look for **PowerShell skill**. If the button is missing, [check for updates](../getting-started/installation.md#update-checks).
 - **No on-device model is ready.** Check `ollama list` and choose **Open provider settings > Refresh providers**. Hosted models, Ollama Cloud aliases and paired computers are excluded.
 - **PowerShell isolation unavailable.** Check the local Docker engine and pinned image, or the Linux paths and namespace permissions. Select **Retry check**.
 - **Invalid check.** Try a preset. Use up to 500 characters and one sync threshold from 1 to 3,650 whole days.

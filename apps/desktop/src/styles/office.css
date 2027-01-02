@@ -1067,14 +1067,16 @@
 }
 .scene-persona-label.attention {
   border-color: var(--color-warning);
-  background: var(--color-warning-soft);
+}
+.scene-persona-label.attention small {
+  color: var(--color-warning);
 }
 .scene-persona[aria-pressed="true"] .scene-persona-label {
   border-color: var(--color-accent);
   box-shadow: 0 0 0 2px var(--color-accent-soft);
 }
 .scene-persona:hover .scene-persona-label {
-  background: var(--color-surface-hover);
+  background: var(--color-bg-raised);
 }
 .scene-persona-position:focus-within {
   z-index: 4;
@@ -1276,10 +1278,6 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-}
-.team-inbox h2 {
-  font-size: 18px;
-  margin: 4px 0;
 }
 .team-search,
 .team-options label,
@@ -1682,7 +1680,6 @@ html[data-team-presentation] .office-page {
   align-items: center;
   gap: 8px;
   font-size: 11px;
-  float: right;
 }
 .team-inbox-filter select {
   padding: 6px;
@@ -2241,6 +2238,7 @@ html[data-team-presentation] .office-fullscreen .office-room {
   align-items: start;
 }
 .scene-viewport {
+  width: 100%;
   aspect-ratio: 1000 / 560;
   height: auto;
   max-height: clamp(220px, calc(100dvh - 390px), 650px);

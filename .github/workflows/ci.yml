@@ -110,6 +110,29 @@ jobs:
       - name: Build Electron main process for smoke tests
         run: npm run build:electron -w @openadminos/desktop
 
+      - name: Check for changes to local speech
+        id: speech
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ! git diff --quiet "$BASE" HEAD -- apps/desktop/{electron/nova-speech,electron/native/nova-vad,nova-asr,scripts/*asr.mjs,scripts/fixtures/asr} .github/workflows/ci.yml; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache public recordings and verified speech models
+        if: steps.speech.outputs.changed == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .qa-cache/nova-speech
+          key: nova-speech-${{ hashFiles('apps/desktop/electron/nova-speech/packs.ts', 'apps/desktop/scripts/test-asr.mjs') }}
+
+      - name: Check TinyASR on real speech in 18 languages
+        if: steps.speech.outputs.changed == 'true'
+        run: |
+          node apps/desktop/scripts/build-asr.mjs
+          node apps/desktop/scripts/smoke-asr.mjs apps/desktop/build/nova-asr/openadminos-asr
+          node apps/desktop/scripts/test-asr.mjs
+
       - name: Use Chromium's namespace sandbox in Electron
         run: |
           # Electron rejects npm's unprivileged helper before trying namespaces.
@@ -119,11 +142,44 @@ jobs:
       - name: Intune Chat smoke test
         run: xvfb-run -a node scripts/smoke-intune-chat.mjs
 
+      - name: Daily administration smoke test
+        run: OPENADMINOS_DAILY_SMOKE=1 xvfb-run -a node scripts/smoke-intune-chat.mjs
+
       - name: Office smoke test
         run: xvfb-run -a node scripts/smoke-office.mjs
 
       - name: Support issue smoke test
         run: xvfb-run -a node scripts/smoke-report-issue.mjs
+
+  windows-ai:
+    name: Windows AI package and readiness (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: apps/desktop/native/windows-ai/global.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build -w @openadminos/runtime
+      - name: Publish and pack x64 and Arm64 helpers
+        run: npm run build:windows-ai -w @openadminos/desktop -- --check
+      - name: Verify consent, install and probe the signed test package
+        shell: powershell
+        run: ./scripts/smoke-windows-ai.ps1
 
   windows-mcp-helper:
     name: Windows MCP helper
@@ -157,7 +213,9 @@ jobs:
 
   macos-mcp-helper:
     name: macOS MCP helper
-    runs-on: macos-latest
+    # Exercise the Intel slice here. The signed desktop build runs the
+    # packaged helper on Apple Silicon in release.yml.
+    runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

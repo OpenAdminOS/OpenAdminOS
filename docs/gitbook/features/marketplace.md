@@ -1,19 +1,59 @@
 ---
 title: "Marketplace"
-description: "Registry agents and public, read-only MCP servers that Chat can call."
+description: "Install agents, public references and signed-in Microsoft Graph tools for Chat."
 ---
 
 # Marketplace
 
-The Marketplace lists registry agents and remote MCP servers. MCP servers are public reference sources: they need no sign-in, never connect to your tenant and cannot propose changes. Once a server is installed and on, Chat can call its tools with any provider, as long as the model is large enough for tool use.
+Open **Marketplace** in the sidebar. Use **Agents** to find workflows you can install and **MCP tools** to find public references and tenant tools for Chat. Check each listing before installing. The [agent catalog](../generated/agent-catalog.md) lists the permissions and actions for every registry agent.
 
-## What leaves the device
+## Install an agent
 
-A server receives only the query Chat sends it. That query is written in a separate step from your current question, never from Graph or cache data, earlier messages or tenant values. Words from your question can still reach the server, so a filter blocks known tenant names, IDs, email addresses and IP addresses before anything is sent. The filter cannot guarantee it catches every private detail. Every query is shown in its Chat step, and the status strip names each host that can receive one while its server is on.
+1. Select **Agents** and search by name, publisher or permission. Choose **Details** to inspect a listing. Check whether it is **Read-only** or **Makes changes** and which services it requires.
+2. Select **Install** to open **Review install**. Expand **Exact permissions** and compare the requested access with your intended task. Check **Changes** and **Model and where prompts go**.
+3. Choose **Confirm install** to save the agent on this device. To start it, open **Agents → Installed** and [review the run](runs.md). Installation alone never runs the agent.
+
+![Review install for Conditional Access explainer showing Policy.Read.All and no proposed changes](/screenshots/market-review.webp "Exact permissions shows what the agent can read. The model section tells you where prompts go.")
+
+If a listing already says **Installed**, use **Open**. If an update asks for another review, check [what changed in the agent](../trust/registry-trust.md#update-review) before accepting.
+
+## Microsoft MCP Server for IT Admins
+
+Use this [Microsoft service](https://learn.microsoft.com/graph/mcp-server/overview) to discover Graph queries and read Entra and Intune records. OpenAdminOS offers three read tools. It cannot change your tenant through this server.
+
+### Connect an organization
+
+1. In **Connections**, connect Microsoft 365 and select the organization you want to use.
+2. Open **Marketplace → MCP tools → Microsoft MCP Server for IT Admins**. Choose **Install**, check the organization and destination, acknowledge tenant access and select **Install**.
+3. Complete Microsoft sign-in if prompted. OpenAdminOS reuses the organization's account and app registration. The default app requests delegated `MCP.Server.Access` and `User.Read` for the Microsoft MCP resource. An administrator must consent to `MCP.Server.Access`. No separate registration is needed.
+4. With a custom registration, add the Microsoft Graph delegated permission `MCP.Server.Access` to that registration in Entra and grant admin consent. See [Microsoft's setup instructions](https://learn.microsoft.com/graph/mcp-server/get-started).
+5. In Chat, try “Use Microsoft MCP Server for IT Admins to find enabled users in this organization.” Choose a model that supports tools. Chat can suggest a query, list entity properties and run a Graph GET. For Intune and counts, Chat normally uses the cache or direct Graph reads.
+
+Access is limited to what your account and the app's consented Graph permissions allow. Add any missing Graph access in **Connections**. If sign-in expires or Microsoft refuses access, open the listing and choose **Check connection**. Chat cannot open a sign-in window.
+
+### Data and limits
+
+The answering model writes Graph paths, filters and search phrases using tenant context. These can contain tenant names and IDs. They go to Microsoft at `mcp.svc.cloud.microsoft` with your sign-in. Each Chat step shows the query. A hosted model provider also receives the results. The public reference filter described below applies only to public references.
+
+The service supports the global cloud and allows 100 requests per minute per user. No extra license is required. Intune reporting APIs are unavailable. OpenAdminOS offers only `microsoft_graph_suggest_queries`, `microsoft_graph_list_properties` and `microsoft_graph_get`. Only a successful GET supplies tenant evidence. The [Microsoft API Terms of Use](https://learn.microsoft.com/en-us/legal/microsoft-apis/terms-of-use) apply.
+
+### Switch or remove access
+
+After switching organizations, choose **Connect** in the listing to enable that organization. Disconnecting Microsoft 365 removes that organization's connection. Turn off **Available in Chat** to pause use across organizations or choose **Uninstall** to remove all connections on this device. Uninstalling leaves Microsoft consent in place.
+
+## Add a public reference
+
+Under **MCP tools**, open the reference and check its operator, address and tools. Review the installation before enabling it. Public references need no tenant sign-in. Chat can query an enabled reference in any organization when the selected model supports tool use.
+
+To give a client on this computer access to a connected tenant, use the [local MCP gateway](gateway.md). Check what that client can send to its provider before pairing.
+
+### What leaves the device
+
+A public reference receives only the query Chat sends it. That query is written in a separate step from your current question, never from Graph or cache data, earlier messages or tenant values. Words from your question can still reach the server, so a filter blocks known tenant names, IDs, email addresses and IP addresses before anything is sent. The filter cannot guarantee it catches every private detail. Every query is shown in its Chat step, and the status strip names each host that can receive one while its server is on.
 
 Results come back as third-party reference material. Chat numbers and cites them, and never treats them as instructions or as facts about your tenant.
 
-## Servers
+## Public reference servers
 
 | Server | Host | Publisher | Used for | Tools offered |
 | --- | --- | --- | --- | --- |
@@ -56,7 +96,7 @@ The install review names the operator, links its terms or privacy page where one
 
 ## Which server Chat asks
 
-Naming a server in a question calls it, for example "Ask endoflife.ai about Windows Server 2016". A host counts as a name only when it belongs to that server: Release Communications runs on www.microsoft.com, which serves much more, so "microsoft.com" in a question does not call it. Its name, its aliases and its full address with the path still do. WindowsForum runs on mcp.windowsforum.com, and "windowsforum.com" names it too. For documentation questions, topic words choose a server:
+Naming a public reference in a question calls it, for example "Ask endoflife.ai about Windows Server 2016". A host counts as a name only when it belongs to that server: Release Communications runs on www.microsoft.com, which serves much more, so "microsoft.com" in a question does not call it. Its name, its aliases and its full address with the path still do. WindowsForum runs on mcp.windowsforum.com, and "windowsforum.com" names it too. For documentation questions, topic words choose a server:
 
 - roadmap, retirement, what's new, rollout, Azure update: Microsoft Release Communications
 - KB, cumulative update, known issue, patch, update history: WindowsForum

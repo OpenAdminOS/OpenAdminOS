@@ -67,12 +67,17 @@ function makeHarness(options: HarnessOptions = {}) {
       return {};
     },
   };
+  let tail = Promise.resolve();
   const host = {
     read: async () => persisted,
     write: async (next: RunPersistedState) => {
       persisted.runs = next.runs;
     },
-    serialize: async <T>(task: () => Promise<T>) => task(),
+    serialize: <T>(task: () => Promise<T>) => {
+      const result = tail.then(task);
+      tail = result.then(() => {}, () => {});
+      return result;
+    },
     listProviders: async () => [],
     providerCanRun: () => true,
     buildLlm: async () => {
@@ -81,7 +86,13 @@ function makeHarness(options: HarnessOptions = {}) {
     buildGraph: async (pinnedTenantId?: string, _scopes?: string[], execution?: unknown) => {
       executions.push(execution);
       return {
-        createGraph: () => graph,
+        createGraph: (log: (level: "debug", message: string, metadata: Record<string, unknown>) => void) => ({
+          ...graph,
+          request(input: GraphRequestInput) {
+            log("debug", input.path, { method: input.method });
+            return graph.request(input);
+          },
+        }),
         tenantId: pinnedTenantId ?? "tenant-1",
         tenantSession: {} as TenantSession,
       };
@@ -105,6 +116,13 @@ function makeHarness(options: HarnessOptions = {}) {
   service = new RunService(host);
 
   return { service, persisted, requests, invalidations, executions };
+}
+
+function assertRequestLogs(run: RunRecord, requests: GraphRequestInput[]) {
+  const requestLogs = run.logs.filter(log => log.metadata?.method);
+  assert.deepEqual(requestLogs.map(log => [log.message, log.metadata?.method]),
+    requests.map(request => [request.path, request.method]));
+  assert.equal(new Set(run.logs.map(log => log.id)).size, run.logs.length);
 }
 
 function planWithActions(count: number) {
@@ -155,6 +173,7 @@ describe("rollback apply", () => {
     const run = await waitForTerminal(persisted, queued.id);
 
     assert.equal(run?.status, "completed");
+    assertRequestLogs(run, requests);
     assert.deepEqual(
       requests.map((request) => request.path),
       [
@@ -191,6 +210,7 @@ describe("rollback apply", () => {
     const run = await waitForTerminal(persisted, queued.id);
 
     assert.equal(run?.status, "failed");
+    assertRequestLogs(run, requests);
     assert.equal(requests.length, 2, "third request must never fire");
     assert.match(run?.summary ?? "", /applying 1 of 3 actions/);
     assert.deepEqual(run?.result, { appliedActions: 1, totalActions: 3, failureCount: 1, unattemptedActions: 1, manualItems: 0 });
@@ -243,6 +263,7 @@ describe("rollback apply", () => {
     const run = persisted.runs.find((existing) => existing.id === queued.id);
 
     assert.equal(requests.length, 1, "second request must not fire after cancel");
+    assertRequestLogs(run!, requests);
     assert.ok(run?.status === "cancelled" || run?.status === "failed", `unexpected status ${run?.status}`);
     assert.equal(invalidations.length, 1);
     assert.equal(invalidations[0]?.tenantId, "tenant-1");
@@ -292,6 +313,7 @@ describe("external gateway proposal apply", () => {
     await service.confirmRun(run.id, plan.confirmationPhrase);
     const stopped = await waitForTerminal(persisted, run.id);
     assert.equal(stopped?.status, "failed");
+    assertRequestLogs(stopped, requests);
     assert.deepEqual(stopped?.result, { appliedActions: 1, totalActions: 3, failureCount: 1, unattemptedActions: 1, manualItems: 0 });
     assert.equal(chatRunStatus(stopped!), "Partially applied");
     assert.equal(runNeedsDecision(stopped!), true);
@@ -342,6 +364,7 @@ describe("external gateway proposal apply", () => {
     const run = await waitForTerminal(persisted, queued.id);
     assert.equal(run?.status, "completed");
     assert.equal(requests.length, 1);
+    assertRequestLogs(run, requests);
     assert.match(run?.summary ?? "", /1 proposed change applied/);
     assert.deepEqual((executions[0] as { audit?: unknown }).audit, { runId: queued.id, agentSlug: "external-proposal", initiator: "gateway" });
   });

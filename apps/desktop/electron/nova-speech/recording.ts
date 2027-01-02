@@ -4,8 +4,8 @@ const frameSamples = sampleRate / 50;
 const paddingSamples = sampleRate / 4;
 const speechEnergy = (32768 * 0.005) ** 2;
 
-/** Trim quiet edges from the mono PCM WAV that Nova records. Keep nearby consonants and pauses. */
-export function prepareRecording(audio: Uint8Array): { wav: Uint8Array; seconds?: number } {
+/** Validate Nova's 16 kHz, mono, signed 16-bit WAV and return all its samples. */
+export function recordingPcm(audio: Uint8Array): Buffer | undefined {
   const source = Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength);
   if (source.length < headerBytes ||
       source.toString("ascii", 0, 4) !== "RIFF" ||
@@ -17,11 +17,19 @@ export function prepareRecording(audio: Uint8Array): { wav: Uint8Array; seconds?
       source.readUInt32LE(24) !== sampleRate ||
       source.readUInt16LE(32) !== 2 ||
       source.readUInt16LE(34) !== 16 ||
-      source.toString("ascii", 36, 40) !== "data") return { wav: audio };
+      source.toString("ascii", 36, 40) !== "data") return undefined;
   const bytes = source.readUInt32LE(40);
-  if (headerBytes + bytes !== source.length || bytes % 2 !== 0) return { wav: audio };
+  if (headerBytes + bytes !== source.length || bytes % 2 !== 0) return undefined;
 
-  const samples = bytes / 2;
+  return source.subarray(headerBytes);
+}
+
+/** Trim quiet edges from the mono PCM WAV that Nova records. Keep nearby consonants and pauses. */
+export function prepareRecording(audio: Uint8Array): { wav: Uint8Array; seconds?: number } {
+  const pcm = recordingPcm(audio);
+  if (!pcm) return { wav: audio };
+  const source = Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength);
+  const samples = pcm.length / 2;
   const quiet = (start: number, end: number) => {
     let sum = 0;
     for (let index = start; index < end; index++) {
@@ -43,10 +51,4 @@ export function prepareRecording(audio: Uint8Array): { wav: Uint8Array; seconds?
   wav.writeUInt32LE(wav.length - 8, 4);
   wav.writeUInt32LE(wav.length - headerBytes, 40);
   return { wav, seconds: (end - start) / sampleRate };
-}
-
-/** The Small model uses 50 encoder frames per second. Leave about two seconds of headroom. */
-export function shortWhisperContext(seconds: number | undefined): number {
-  if (!seconds || seconds > 20) return 0;
-  return Math.max(256, Math.ceil((seconds * 50 + 100) / 64) * 64);
 }

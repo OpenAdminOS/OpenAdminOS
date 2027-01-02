@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 export interface PageHeaderProps {
   title: string;
+  titleRef?: Ref<HTMLHeadingElement>;
   breadcrumb?: ReactNode;
   actions?: ReactNode;
   eyebrow?: ReactNode;
@@ -11,6 +12,7 @@ export interface PageHeaderProps {
 
 export function PageHeader({
   title,
+  titleRef,
   breadcrumb,
   eyebrow,
   actions,
@@ -27,7 +29,7 @@ export function PageHeader({
               {resolvedBreadcrumb}
             </div>
           ) : null}
-          <h1 className="truncate text-balance font-serif text-[28px] font-medium leading-[34px] tracking-[-0.015em] text-[var(--color-text)]">
+          <h1 ref={titleRef} tabIndex={titleRef ? -1 : undefined} className="truncate text-balance font-serif text-[28px] font-medium leading-[34px] tracking-[-0.015em] text-[var(--color-text)]">
             {title}
           </h1>
           {subtitle ? (

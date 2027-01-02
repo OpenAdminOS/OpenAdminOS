@@ -1,13 +1,15 @@
+import { ScheduleSuggestion } from "../components/ReusableCheck";
 import { chatRunStatus, hasReviewableWriteOutcome, newChatRequestId, partialSystemApply } from "../shared/chat-runs";
 import { isRbacAudit, RbacAuditResult } from "../components/RbacAuditResult";
 import { isPortableSkill } from "@openadminos/agent-sdk";
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { PageBody, PageHeader } from "../components/AppShell";
 import { ActivityFeed } from "../components/ActivityFeed";
 import { MarkdownPreview, stripMarkdownToPlainText } from "../components/MarkdownPreview";
 import { DeviceHealthReport, isDeviceHealthResult } from "../components/DeviceHealthReport";
 import { ResultPanel } from "../components/ResultPanel";
+import { inactiveDeviceCount } from "../components/RunEvidence";
 import { RunFailureRemediation } from "../components/RunFailureRemediation";
 import { ModelFitNotice } from "../components/ModelFitNotice";
 import { isOnDeviceModel, type ModelFitChoice, type ModelFitChoices } from "../shared/model-fit";
@@ -16,12 +18,14 @@ import { useModelFitChoices } from "../state/use-model-fit-choices";
 import { RunProgressBar, RunStepTimeline } from "../components/RunProgress";
 import { RunSection } from "../components/RunSection";
 import { RoleVerification } from "../components/RoleVerification";
+import { IncidentNotes } from "../components/IncidentNotes";
 import { useToast } from "../components/Toast";
 import { TenantTile } from "../components/TenantTile";
 import { WritePlanRiskSummary } from "../components/WritePlanRiskSummary";
 import {
   IconArrowLeft,
   IconBolt,
+  IconChat,
   IconCheck,
   IconChevronDown,
   IconClock,
@@ -43,7 +47,7 @@ import {
   StatusDot,
   type MenuEntry,
 } from "../components/ui";
-import { ORGANIZATION_COPY, RERUN_COPY, RUN_LOCATION_COPY, historicalRunProvider, isRunVerified, runVerificationLabel, pairedInferenceCopy, runLocationLabel, userFacingErrorReason } from "../copy";
+import { ORGANIZATION_COPY, RERUN_COPY, RUN_LOCATION_COPY, historicalRunProvider, isRunVerified, runVerificationLabel, pairedInferenceCopy, runLocationLabel, userFacingErrorReason, userFacingFailureReason } from "../copy";
 import { Modal, ModalHeader } from "../components/Modal";
 import { createPendingIntent } from "../setup/pending-intent";
 import { useSetupFlow } from "../setup/SetupFlowContext";
@@ -66,7 +70,11 @@ import {
   runReportMarkdown,
   runReportPlaintext,
 } from "../shared/runReport";
-import { useAppState } from "../state";
+import { useAppState, useConversationsOptional } from "../state";
+import { chatDraftSlot, readComposerDraft, writeChatDraft } from "../shared/chat-drafts";
+import { incidentScope } from "../shared/incidents";
+import { ipcErrorMessage } from "../shared/ipc-error";
+import { runMetrics } from "../shared/run-metrics";
 import type { RerunChoice } from "./AgentDetail";
 import {
   agentNameForRun,
@@ -85,7 +93,7 @@ export default function RunResult() {
   const { state } = useAppState();
   const run = state.runs.find((candidate) => candidate.id === id);
   if (!run) {
-    return <MissingRun onBack={() => navigate(`/runs${location.search}`)} />;
+    return <MissingRun onBack={() => navigate(`/runs${location.search}`, { state: location.state })} />;
   }
   return <RunResultPage key={run.id} run={run} />;
 }
@@ -109,7 +117,7 @@ function RunResultPage({ run }: { run: RunRecord }) {
   const link = state.chatRunLinks?.find(entry => entry.tenantId === state.activeTenantId &&
     entry.tenantId === run.tenantId && entry.runId === run.id);
   const reviewRequest = useRef<{ parentRunId: string; id: string } | undefined>(undefined);
-  const closeToRuns = () => navigate(`/runs${location.search}`);
+  const closeToRuns = () => navigate(`/runs${location.search}`, { state: location.state });
 
   const agent = state.installedAgents.find(
     (candidate) => candidate.slug === run.agentSlug,
@@ -357,6 +365,7 @@ function RunResultPage({ run }: { run: RunRecord }) {
       <>
       {crossOrganizationDialog}
       <ConfirmationPage
+        key={JSON.stringify([run.id, run.status, run.plan, run.riskAssessment])}
         run={run}
         displayName={displayName}
         tenant={runTenant}
@@ -476,6 +485,65 @@ function MissingRun({ onBack }: { onBack: () => void }) {
   );
 }
 
+function AskAboutRun({ run, tenant }: { run: RunRecord; tenant: TenantRecord }) {
+  const conversations = useConversationsOptional();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [opening, setOpening] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const devices = run.agentSlug === "find-inactive-devices";
+  if (run.status !== "completed" || run.dryRun || run.plan || run.origin || run.office ||
+      run.officeContext || run.attestedBy || run.executedOn?.kind === "sandbox" || run.confirmedAt ||
+      run.briefSource?.mode === "write" || (devices ? inactiveDeviceCount(run) === 0 : !runMetrics(run))) return null;
+
+  const open = async () => {
+    if (opening) return;
+    if (!run.briefSource && !(devices && run.chatSource)) {
+      toast.info("This older result has no saved account and connection. Choose Run again, then ask about the new result.", null);
+      return;
+    }
+    setOpening(true);
+    try {
+      const result = await window.openAdminOS?.openRunConversation?.(run.id);
+      if (!mounted.current) return;
+      if (!result || result.preview.runId !== run.id || result.preview.tenantId !== tenant.id ||
+          result.conversation.tenantId !== tenant.id || result.preview.conversationId !== result.conversation.id) {
+        throw new Error("Could not verify the conversation. Reopen this run in its original organization.");
+      }
+      const { conversation, preview } = result;
+      const slot = chatDraftSlot(conversation.id, tenant);
+      const draft = readComposerDraft(slot);
+      // Keep any previous deselections, including an empty selection. Chat
+      // verifies the digest again before showing the attachment or sending.
+      if (!draft.selection && !draft.text) {
+        const rowIds = (preview.summary?.fields ?? preview.rows).map(row => row.key);
+        writeChatDraft(slot, "", { runId: run.id, digest: preview.digest, rowIds });
+        if (readComposerDraft(slot).selection?.digest !== preview.digest) {
+          throw new Error("Could not save the selection on this device. Reopen the app and try again.");
+        }
+      } else if (draft.selection?.runId !== run.id) {
+        toast.info("Your existing draft was kept. Finish or clear it, then open the run again to attach this result.", null);
+      }
+      if (conversations) {
+        conversations.upsertConversation(conversation);
+        conversations.openConversation(conversation.id);
+      } else navigate("/chat/" + encodeURIComponent(conversation.id));
+    } catch (error) {
+      if (mounted.current) toast.error(userFacingErrorReason(ipcErrorMessage(error)) ??
+        "Could not open this result in Chat. Check the original connection and run the check again.");
+    } finally {
+      if (mounted.current) setOpening(false);
+    }
+  };
+  return <Button variant="secondary" size="sm" leadingIcon={<IconChat size={14} />}
+    disabled={opening} onClick={() => void open()}>{opening ? "Opening Chat…" : "Ask about this result"}</Button>;
+}
+
 function RunPage({
   run,
   canUpdate,
@@ -528,6 +596,7 @@ function RunPage({
   onRetargetCurrent: () => void;
 }) {
   const navigate = useNavigate();
+  const activeTenant = tenants.find(tenant => tenant.id === activeTenantId);
   const hardenerFailure = run.agentSlug === "intune-rbac-hardener" && run.status === "failed" && run.error;
   const failingField = run.errorField ?? (typeof hardenerFailure === "string" && /^Step ".+" is unavailable for automation/.test(hardenerFailure) ? "steps" : undefined);
   const configurePath = "/agents/intune-rbac-hardener?action=configure" + (failingField ? `&field=${encodeURIComponent(failingField)}` : "");
@@ -592,6 +661,8 @@ function RunPage({
         subtitle={`${capitalize(triggerForRun(run))} run · ${formatDate(run.startedAt ?? run.queuedAt)}`}
         actions={
           <>
+            {activeTenant && activeTenant.id === run.tenantId &&
+              <AskAboutRun key={incidentScope(activeTenant)} run={run} tenant={activeTenant} />}
             {live ? (
               <>
                 <Button variant="secondary" size="sm" onClick={onBack} title="The run continues in the background">
@@ -627,6 +698,8 @@ function RunPage({
             modelName={modelName}
             trustDetail={trustDetail}
           />
+
+          <DeliveryIssues key={run.id} run={run} activeTenantId={activeTenantId} />
 
           {!isSystemRun ? (
             <TenantDriftNote
@@ -701,6 +774,34 @@ function RunPage({
           {!live && run.rbacVerification && (
             <RoleVerification runId={run.id} verification={run.rbacVerification} active={run.tenantId === activeTenantId} />
           )}
+          {!live && run.executedOn?.kind !== "sandbox" && run.agentSlug === "stale-guest-cleanup" && run.guestVerification && (
+            <RunSection title="Guest account verification" meta={formatDate(run.guestVerification.checkedAt)}
+              bodyClassName="space-y-2 px-5 pb-5 text-sm">
+              <p role="status" className={run.guestVerification.status === "matched" ? "" : "text-[var(--color-warning)]"}>
+                {run.guestVerification.detail}
+              </p>
+              {run.guestVerification.checks.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer">Reviewed accounts and observed state</summary>
+                  <ul className="mt-2 space-y-2">
+                    {run.guestVerification.checks.map(check => (
+                      <li key={check.actionId} className="break-words">
+                        {run.plan?.actions.find(action => action.id === check.actionId)?.label ?? check.actionId}
+                        <span className={check.status === "matched" ? "text-[var(--color-text-muted)]" : "text-[var(--color-warning)]"}>
+                          {" · "}{check.detail}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              <p className="text-[var(--color-text-muted)]">This checks the account setting only. Existing sessions may remain active.</p>
+            </RunSection>
+          )}
+          {!live && run.status !== "awaiting-confirmation" && run.executedOn?.kind !== "sandbox" && <>
+            <IncidentNotes run={run} />
+            <ScheduleSuggestion run={run} />
+          </>}
           {showResult ? (
             <div className="run-rise" style={rise()}>
               {health ? <DeviceHealthReport result={health} question={run.inputSettings?.question} />
@@ -711,7 +812,7 @@ function RunPage({
                 : hardenerOutcome
                   ? <HardenerOutcome result={hardenerOutcome} run={run} activeTenantId={activeTenantId}
                       organizationName={organizationName} onStartUndo={onStartUndo} />
-                  : <ResultPanel run={run} />}
+                  : <ResultPanel run={run} activeTenant={activeTenant} />}
             </div>
           ) : null}
 
@@ -986,9 +1087,11 @@ function describeRunStatus(run: RunRecord, nowMs: number): StatusView {
         headline: elapsed ? `Failed after ${elapsed}` : "Failed",
         detail: failedStep
           ? `Stopped at step ${failedIndex + 1} of ${total}: ${failedStep.label}`
-          : run.error
-            ? "The run stopped before it finished. The likely causes are listed below."
-            : "The run stopped before it finished. Open Run details below for the logs.",
+          : userFacingFailureReason(run.error)
+            ? "The run stopped before it finished. Review the error below."
+            : run.logs.length > 0
+              ? "The run stopped before it finished. Open Run details below for the logs."
+              : "The run stopped before it finished. Check the agent configuration and connection before retrying.",
         aside: finished,
       };
     }
@@ -1039,6 +1142,41 @@ function totalTokens(run: RunRecord): number {
     run.tokens?.totalTokens ??
     (run.tokens?.promptTokens ?? 0) + (run.tokens?.completionTokens ?? 0)
   );
+}
+
+function DeliveryIssues({ run, activeTenantId }: { run: RunRecord; activeTenantId?: string }) {
+  const [reviewing, setReviewing] = useState<string>();
+  const toast = useToast();
+  const canReview = (!run.tenantId || run.tenantId === activeTenantId) &&
+    !isPortableSkill(run.agentSlug) && run.executedOn?.kind !== "sandbox";
+  async function review(stepId: string) {
+    if (reviewing || !canReview) return;
+    setReviewing(stepId);
+    try {
+      if (!window.openAdminOS) throw new Error("Open this report in the desktop app to review delivery.");
+      await window.openAdminOS.reviewRunDelivery(run.id, stepId);
+    } catch (error) {
+      toast.error(ipcErrorMessage(error));
+    } finally {
+      setReviewing(undefined);
+    }
+  }
+  return run.steps.filter(step => step.deliveryIssue).map(step => (
+    <section key={step.id} aria-label="Report delivery" className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-[var(--color-warning)] bg-[var(--color-warning-soft)] px-4 py-3">
+      <div>
+        <h3 className="text-sm font-medium">{step.label}</h3>
+        <p className="mt-1 text-sm">{step.detail}</p>
+        {step.deliveryIssue === "unconfirmed" && run.tenantId && run.tenantId !== activeTenantId && (
+          <p className="mt-1 text-sm">Select the original organization to review this delivery.</p>
+        )}
+      </div>
+      {step.deliveryIssue === "unconfirmed" && canReview && (
+        <Button size="sm" variant="secondary" disabled={Boolean(reviewing)} onClick={() => void review(step.id)}>
+          {reviewing === step.id ? "Reviewing…" : "Review resend"}
+        </Button>
+      )}
+    </section>
+  ));
 }
 
 function RunStatusCard({
@@ -1293,7 +1431,7 @@ function RunDetails({
       {open ? (
         <div id={panelId} className="border-t border-[var(--color-border-soft)] px-5 pb-5 pt-3">
           {/* "Where it stopped" already shows the pipeline for failed runs. */}
-          <ActivityFeed run={run} initialTab={openOnFailure ? "logs" : "pipeline"} />
+          <ActivityFeed run={run} initialTab={openOnFailure && run.logs.length > 0 ? "logs" : "pipeline"} />
         </div>
       ) : null}
     </div>
@@ -1328,6 +1466,9 @@ function ConfirmationPage({
   onReject: (runId: string) => Promise<RunRecord>;
   onRunForReal: () => void;
 }) {
+  // A new plan starts at its scope and warnings. An unchanged refresh preserves focus.
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => { titleRef.current?.focus({ preventScroll: true }); }, []);
   const dryRun = run.dryRun === true || run.status === "planned";
   const [rejectError, setRejectError] = useState<string>();
   const [rejecting, setRejecting] = useState(false);
@@ -1341,6 +1482,7 @@ function ConfirmationPage({
     <>
       <PageHeader
         title={displayName}
+        titleRef={titleRef}
         breadcrumb={<BackToRuns onClick={onBack} run={run} />}
         actions={
           <>
@@ -1450,7 +1592,6 @@ function ConfirmationPage({
                   <Button variant="primary" onClick={onRunForReal}>Run for real</Button>
                 </div>
               ) : <TypedConfirmation
-                key={JSON.stringify([run.id, plan, run.riskAssessment])}
                 runId={run.id}
                 plan={plan}
                 hasDestructiveChanges={destructiveCount > 0}
@@ -1574,7 +1715,7 @@ function TypedConfirmation({
   return (
     <section
       aria-labelledby="typed-confirmation-title"
-      className="border-t border-[var(--color-border)] pt-5"
+      className="@container border-t border-[var(--color-border)] pt-5"
     >
       <h2 id="typed-confirmation-title" className="text-md font-semibold text-[var(--color-text)]">
         Type the phrase below to confirm
@@ -1592,8 +1733,8 @@ function TypedConfirmation({
           I have reviewed the flagged actions
         </label>
       ) : null}
-      <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-[minmax(220px,0.8fr)_minmax(260px,1fr)_auto]">
-        <div id="run-confirmation-phrase-value" className="flex min-h-11 items-center rounded-lg bg-[var(--color-danger-soft)] px-4 font-mono text-base text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
+      <div className="mt-4 grid grid-cols-1 gap-3 @[800px]:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_auto]">
+        <div id="run-confirmation-phrase-value" className="[overflow-wrap:anywhere] flex min-h-11 items-center rounded-lg bg-[var(--color-danger-soft)] px-4 font-mono text-base text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
           {plan.confirmationPhrase}
         </div>
         <label htmlFor="run-confirmation-phrase" className="sr-only">
@@ -1603,19 +1744,18 @@ function TypedConfirmation({
           id="run-confirmation-phrase"
           aria-describedby="run-confirmation-phrase-value"
           name="run-confirmation-phrase"
-          autoFocus
           value={typed}
           onChange={(event) => setTyped(event.target.value)}
           placeholder="Type here to enable Apply"
           autoComplete="off"
           disabled={busy}
-          className={`h-11 rounded-lg bg-[var(--color-bg-raised)] px-4 font-mono text-base text-[var(--color-text)] ring-1 placeholder:text-[var(--color-text-placeholder)] focus:outline-none focus:ring-2 ${
+          className={`h-11 min-w-0 rounded-lg bg-[var(--color-bg-raised)] px-4 font-mono text-base text-[var(--color-text)] ring-1 placeholder:text-[var(--color-text-placeholder)] focus:outline-none focus:ring-2 ${
             armed
               ? "ring-[var(--color-danger)] focus:ring-[var(--color-danger)]"
               : "ring-[var(--color-border)] focus:ring-[var(--color-focus)]"
           }`}
         />
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="secondary" size="md" onClick={() => void reject()} disabled={busy || rejectBlocked}>
             Reject plan
           </Button>
@@ -1652,11 +1792,11 @@ function ActionRow({ action, index, flags = [], showDiff = false }: { action: Wr
           {String(index + 1).padStart(2, "0")}
         </div>
         <div className="min-w-0">
-          <div className={`${showDiff ? "break-words" : "truncate"} text-base font-medium text-[var(--color-text)]`}>
+          <div className="[overflow-wrap:anywhere] text-base font-medium text-[var(--color-text)]">
             {action.label}
           </div>
           {action.description ? (
-            <div className={`mt-0.5 ${showDiff ? "break-words" : "truncate"} text-xs text-[var(--color-text-muted)]`}>
+            <div className="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere] text-xs text-[var(--color-text-muted)]">
               {action.description}
             </div>
           ) : null}

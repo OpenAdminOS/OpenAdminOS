@@ -145,6 +145,34 @@
           "children": []
         },
         {
+          "title": "Run an agent and review results",
+          "source": "features/runs.md",
+          "route": "features/runs",
+          "path": "features/runs",
+          "children": []
+        },
+        {
+          "title": "Agent schedules",
+          "source": "features/schedules.md",
+          "route": "features/schedules",
+          "path": "features/schedules",
+          "children": []
+        },
+        {
+          "title": "Local models",
+          "source": "features/local-models.md",
+          "route": "features/local-models",
+          "path": "features/local-models",
+          "children": []
+        },
+        {
+          "title": "Paired machines",
+          "source": "features/machines.md",
+          "route": "features/machines",
+          "path": "features/machines",
+          "children": []
+        },
+        {
           "title": "Cache and Nova",
           "source": "features/cache-and-nova.md",
           "route": "features/cache-and-nova",
@@ -185,6 +213,13 @@
           "route": "features/marketplace",
           "path": "features/marketplace",
           "children": []
+        },
+        {
+          "title": "Local MCP gateway",
+          "source": "features/gateway.md",
+          "route": "features/gateway",
+          "path": "features/gateway",
+          "children": []
         }
       ]
     },
@@ -221,10 +256,24 @@
           "children": []
         },
         {
+          "title": "Model request redaction",
+          "source": "trust/redaction.md",
+          "route": "trust-model/redaction",
+          "path": "trust-model/redaction",
+          "children": []
+        },
+        {
           "title": "Write confirmation",
           "source": "trust/write-confirmation.md",
           "route": "trust-model/write-confirmation",
           "path": "trust-model/write-confirmation",
+          "children": []
+        },
+        {
+          "title": "Audit log export",
+          "source": "trust/audit.md",
+          "route": "trust-model/audit",
+          "path": "trust-model/audit",
           "children": []
         },
         {
@@ -259,6 +308,13 @@
           "source": "troubleshooting/consent-errors.md",
           "route": "troubleshooting/consent-errors",
           "path": "troubleshooting/consent-errors",
+          "children": []
+        },
+        {
+          "title": "Models and documentation search",
+          "source": "troubleshooting/models-and-search.md",
+          "route": "troubleshooting/models-and-search",
+          "path": "troubleshooting/models-and-search",
           "children": []
         }
       ]
@@ -580,8 +636,16 @@
       "destination": "trust-model/hosted-providers"
     },
     {
+      "source": "trust/redaction",
+      "destination": "trust-model/redaction"
+    },
+    {
       "source": "trust/write-confirmation",
       "destination": "trust-model/write-confirmation"
+    },
+    {
+      "source": "trust/audit",
+      "destination": "trust-model/audit"
     },
     {
       "source": "trust/registry-trust",

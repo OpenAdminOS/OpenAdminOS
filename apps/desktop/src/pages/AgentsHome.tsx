@@ -1,3 +1,5 @@
+import { calendarLabel, localParts } from "../shared/calendar";
+import { scheduleDueAtMs } from "../shared/agent-schedule";
 import {
   useCallback,
   useEffect,
@@ -12,7 +14,7 @@ import { PortableSkillModal } from "../components/PortableSkill";
 import { SchedulesPausedNotice } from "../components/SchedulesPausedNotice";
 import { useToast } from "../components/Toast";
 import { AgentNeedChips } from "../components/AgentNeedChips";
-import { AGENT_COPY, SCHEDULE_ORGANIZATION_COPY, SERVICE_COPY } from "../copy";
+import { AGENT_COPY, SCHEDULE_ORGANIZATION_COPY, SERVICE_COPY, userFacingErrorReason } from "../copy";
 import { reportDestinations, resultDestinations, targetlessDestinations } from "../shared/delivery-destinations";
 import { isReasoningWithoutAnswerRun } from "../shared/ollama-failure";
 import {
@@ -58,6 +60,12 @@ import { agentNeeds, type AgentNeeds } from "../shared/agent-needs";
 
 type ModeFilter = "all" | "read" | "write";
 
+interface BatchNotice {
+  organizationId: string;
+  summary: string;
+  skipped: { slug: string; name: string; reason: string }[];
+}
+
 /** Installed agents only. The registry catalog lives in the Marketplace. */
 interface LibraryRow {
   id: string;
@@ -78,6 +86,7 @@ export default function AgentsHome() {
   const { requireTenantAndProvider } = useSetupFlow();
   const [query, setQuery] = useState("");
   const [bulkRunning, setBulkRunning] = useState<"due" | "all" | null>(null);
+  const [batchNotice, setBatchNotice] = useState<BatchNotice>();
   const [scheduler, setScheduler] = useState<{ enabled: boolean; canTurnOn: boolean } | null>(null);
   // Where schedule results go needs each connector's saved configuration:
   // undefined while loading, "failed" when the list could not be read.
@@ -119,13 +128,26 @@ export default function AgentsHome() {
         (agent) =>
           agent.schedule?.enabled === true &&
           activeOrganization !== undefined &&
-          agent.schedule.organizationId === activeOrganization.id,
+          agent.schedule.organizationId === activeOrganization.id &&
+          (state.localScheduleIds?.includes(agent.id) ?? true),
       ),
-    [activeOrganization, state.installedAgents],
+    [activeOrganization, state.installedAgents, state.localScheduleIds],
   );
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!scheduledAgents.length) return;
+    const id = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [scheduledAgents.length]);
   const dueAgents = useMemo(
-    () => scheduledAgents.filter((agent) => nextRunTime(agent) <= Date.now()),
-    [scheduledAgents],
+    () => scheduledAgents.filter(agent => scheduleDueAtMs(agent) <= now),
+    [scheduledAgents, now],
+  );
+  // Run all can request an interval early. A dated slot stays reserved
+  // until due, even when the user runs this agent separately.
+  const batchAgents = useMemo(
+    () => scheduledAgents.filter(agent => !agent.schedule?.calendar || dueAgents.includes(agent)),
+    [scheduledAgents, dueAgents],
   );
 
   useEffect(() => {
@@ -189,30 +211,40 @@ export default function AgentsHome() {
         return;
       }
       setBulkRunning(mode);
+      setBatchNotice(undefined);
       let started = 0;
+      const skipped: BatchNotice["skipped"] = [];
       try {
-        // Each start is a scheduled start, so the host refuses it if the
-        // schedule's organization is no longer the active one.
+        // The host checks ownership and availability again for every start.
+        // A busy agent or a slot just consumed by the timer affects only that agent.
         for (const agent of agents) {
-          if (agent.schedule?.lastSkipReason) {
-            toast.error(agent.schedule.lastSkipReason);
-            continue;
+          let reason = agent.schedule?.lastSkipReason;
+          if (!reason) {
+            try {
+              const run = await startRun(agent.slug, { trigger: "schedule" });
+              if (run.status !== "failed") {
+                started += 1;
+                continue;
+              }
+              reason = run.summary ?? run.error;
+            } catch (caught) {
+              reason = caught instanceof Error ? caught.message : String(caught);
+            }
           }
-          const run = await startRun(agent.slug, { trigger: "schedule" });
-          if (run?.status === "failed") {
-            toast.error(run.summary ?? run.error ?? "Review the schedule before running it again.");
-          } else {
-            started += 1;
-          }
+          skipped.push({
+            slug: agent.slug,
+            name: formatAgentDisplayName(agent),
+            reason: userFacingErrorReason(reason) ?? "Check Runs and review the schedule before trying again.",
+          });
         }
-        if (started > 0) toast.success(`${started} scheduled ${started === 1 ? "run" : "runs"} queued.`);
-      } catch (caught) {
-        toast.error(caught instanceof Error ? caught.message : String(caught));
+        const summary = `${started} scheduled ${started === 1 ? "run" : "runs"} queued.`;
+        if (skipped.length) setBatchNotice({ organizationId: activeOrganization.id, summary, skipped });
+        else toast.success(summary);
       } finally {
         setBulkRunning(null);
       }
     },
-    [requireTenantAndProvider, schedulesPaused, startRun, toast],
+    [activeOrganization, requireTenantAndProvider, schedulesPaused, startRun, toast],
   );
 
   useEffect(() => {
@@ -227,10 +259,10 @@ export default function AgentsHome() {
     resumedBatchRef.current = resumed.createdAt;
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
     void runScheduledBatch(
-      resumed.mode === "due" ? dueAgents : scheduledAgents,
+      resumed.mode === "due" ? dueAgents : batchAgents,
       resumed.mode,
     );
-  }, [dueAgents, location.pathname, location.search, location.state, navigate, runScheduledBatch, scheduledAgents]);
+  }, [dueAgents, location.pathname, location.search, location.state, navigate, runScheduledBatch, batchAgents]);
 
   const scheduledFailure = scheduledOnly && state.schedulerStatus?.lastWakeAt
     ? state.runs.find((run) => run.trigger === "schedule" && run.queuedAt === state.schedulerStatus?.lastWakeAt)
@@ -283,6 +315,9 @@ export default function AgentsHome() {
     const matchesUpdates = !updatesOnly || Boolean(row.installed.updateAvailable);
     return matchesQuery && matchesMode && matchesCategory && matchesService && matchesSchedule && matchesUpdates;
   });
+
+  const sectionSize = scheduledOnly ? sourceRows.filter((row) => row.installed.schedule?.enabled).length : sourceRows.length;
+  const noSchedules = scheduledOnly && sectionSize === 0;
 
   const setLibraryTab = (nextTab: string) => {
     setSearchParams((current) => {
@@ -491,8 +526,8 @@ export default function AgentsHome() {
               { id: "schedules", label: "Schedules" },
             ]}
           />
-          <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
-            <label className="relative min-w-[220px] sm:max-w-[280px]">
+          <div className="flex min-w-0 flex-[1_1_300px] items-center justify-end gap-2">
+            <label className="relative min-w-0 flex-1 sm:max-w-[280px]">
               <span className="sr-only">Search agents</span>
               <IconSearch size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]" />
               <input
@@ -501,41 +536,47 @@ export default function AgentsHome() {
                 autoComplete="off"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search installed agents…"
+                placeholder={scheduledOnly ? "Search scheduled agents…" : "Search installed agents…"}
                 className="h-8 w-full rounded-lg bg-[var(--color-surface)] pl-9 pr-3 text-sm text-[var(--color-text)] ring-1 ring-[var(--color-border)] placeholder:text-[var(--color-text-placeholder)] focus:outline-none focus:ring-2 focus:ring-[var(--color-focus)]"
               />
             </label>
             <Menu ariaLabel="Filter agents" align="end" trigger={<Button size="sm" variant="ghost">Filter</Button>} items={filterItems} />
-            <Menu
-              ariaLabel="Schedule actions"
-              trigger={<IconButton label="Schedule actions" icon={<IconChevronDown size={14} />} />}
-              items={[
-                {
-                  id: "run-due",
-                  label: bulkRunning === "due" ? "Queueing due schedules" : `Run due now (${dueAgents.length})`,
-                  disabled: schedulesPaused || bulkRunning !== null || dueAgents.length === 0,
-                  icon: <IconPlay size={13} />,
-                  onSelect: () => void runScheduledBatch(dueAgents, "due"),
-                },
-                {
-                  id: "run-all",
-                  label: bulkRunning === "all" ? "Queueing schedules" : "Run all scheduled",
-                  disabled: schedulesPaused || bulkRunning !== null || scheduledAgents.length === 0,
-                  icon: <IconPlay size={13} />,
-                  onSelect: () => void runScheduledBatch(scheduledAgents, "all"),
-                },
-              ]}
-            />
           </div>
         </div>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--color-text-muted)]">
-          <span>{rows.length} of {sourceRows.length} installed agents</span>
+          <span>{rows.length} of {sectionSize} {scheduledOnly ? "scheduled" : "installed"} agents</span>
           <span className="flex items-center gap-2">
             {serviceFilter !== "all" ? (
               <Badge tone="info">{SERVICE_COPY.filterLabel(serviceById(serviceFilter).title)}</Badge>
             ) : null}
-            {!scheduledOnly && (
-              <Button size="sm" icon={<IconFlask size={14} />} onClick={() => setSkill("device-health-sample")}>
+            {noSchedules ? null : scheduledOnly ? (
+              <Menu
+                ariaLabel="Schedule actions"
+                align="end"
+                trigger={
+                  <Button size="sm" variant="ghost" trailingIcon={<IconChevronDown size={14} />}>
+                    Schedule actions
+                  </Button>
+                }
+                items={[
+                  {
+                    id: "run-due",
+                    label: bulkRunning === "due" ? "Queueing due schedules" : `Run due now (${dueAgents.length})`,
+                    disabled: schedulesPaused || bulkRunning !== null || dueAgents.length === 0,
+                    icon: <IconPlay size={13} />,
+                    onSelect: () => void runScheduledBatch(dueAgents, "due"),
+                  },
+                  {
+                    id: "run-all",
+                    label: bulkRunning === "all" ? "Queueing schedules" : batchAgents.length === scheduledAgents.length ? "Run all scheduled" : "Run intervals and due calendar schedules",
+                    disabled: schedulesPaused || bulkRunning !== null || batchAgents.length === 0,
+                    icon: <IconPlay size={13} />,
+                    onSelect: () => void runScheduledBatch(batchAgents, "all"),
+                  },
+                ]}
+              />
+            ) : (
+              <Button size="sm" variant="ghost" icon={<IconFlask size={14} />} onClick={() => setSkill("device-health-sample")}>
                 PowerShell skill
               </Button>
             )}
@@ -571,6 +612,19 @@ export default function AgentsHome() {
           <p role="alert" className="mb-2 text-sm text-[var(--color-danger)]">{SCHEDULE_ORGANIZATION_COPY.backgroundFailed(schedulerError)}</p>
         ) : null}
         {scheduledOnly ? <SchedulesPausedNotice className="mb-3" /> : null}
+        {scheduledOnly && batchNotice && batchNotice.organizationId === activeOrganization?.id && (
+          <div role="alert" className="mb-3 rounded-lg bg-[var(--color-warning-soft)] px-3 py-2 text-sm text-[var(--color-warning)]">
+            <div className="flex items-center justify-between gap-3">
+              <span>{batchNotice.summary} {batchNotice.skipped.length} skipped.</span>
+              <Button size="sm" variant="ghost" onClick={() => setBatchNotice(undefined)}>Dismiss</Button>
+            </div>
+            <ul className="space-y-1 text-[var(--color-text-soft)]">
+              {batchNotice.skipped.map(item => (
+                <li key={item.slug} className="break-words"><span className="font-medium">{item.name}</span> · {item.reason}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {scheduledOnly ? state.installedAgents.map((agent) => {
           const reason = agent.schedule?.lastSkipReason;
           if (!agent.schedule?.enabled || !reason) return null;
@@ -586,7 +640,7 @@ export default function AgentsHome() {
         {scheduledOnly && state.schedulerStatus?.lastError ? (
           <div role="alert" className="mb-3 flex items-center justify-between gap-3 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
             <span>Latest scheduled run failed: {reasoningScheduleFailure ? "Model reasoned without answering." : state.schedulerStatus.lastError}</span>
-            <Link className="shrink-0 font-medium underline underline-offset-2" to={reasoningScheduleFailure ? `/runs/${encodeURIComponent(reasoningScheduleFailure.id)}` : "/runs?filter=failed"}>
+            <Link className="shrink-0 font-medium underline underline-offset-2" to={reasoningScheduleFailure ? `/runs/${encodeURIComponent(reasoningScheduleFailure.id)}` : "/runs?status=failed&tenant=all"}>
               {reasoningScheduleFailure ? "Open run" : "Open runs"}
             </Link>
           </div>
@@ -600,7 +654,9 @@ export default function AgentsHome() {
               (organization) => organization.id === row.installed.schedule?.organizationId,
             );
             const modeText = row.display.mode === "write" ? "Makes changes" : "Read-only";
-            const every = scheduled ? `Every ${intervalWords(row.installed.schedule!.intervalSeconds)}` : "";
+            const timing = row.installed.schedule;
+            const every = !timing?.enabled ? "" : timing.calendar ? calendarLabel(timing.calendar)
+              : `Every ${intervalWords(timing.intervalSeconds)}`;
             // A sentence, not a dotted string: what it does, then when.
             const meta = scheduledOnly
               ? `${every}. ${scheduleOrganization ? scheduleOrganization.name : "Unassigned, paused"}`
@@ -621,7 +677,7 @@ export default function AgentsHome() {
                     </span>
                     {scheduledOnly ? (
                       <span className="mt-0.5 block truncate text-sm text-[var(--color-text-soft)]">
-                        {scheduleLine(row.installed, scheduleOrganization, activeOrganization?.id, connectors)}
+                        {scheduleLine(row.installed, scheduleOrganization, activeOrganization?.id, connectors, state.localScheduleIds)}
                       </span>
                     ) : (
                       <>
@@ -639,12 +695,14 @@ export default function AgentsHome() {
                 </div>
                 <div
                   className="calm-row-actions flex shrink-0 items-center gap-1"
+                  role="group"
+                  aria-label={`Actions for ${formatAgentDisplayName(row.display)}`}
                   // The row's action is its next step: the fix, or Run.
                   data-persistent="true"
                   onClick={(event) => event.stopPropagation()}
                 >
                   {scheduledOnly ? (
-                    <Button size="sm" variant="ghost" onClick={() => openAgent(row.slug)} aria-label={`Edit the schedule of ${row.display.name}`}>
+                    <Button size="sm" variant="ghost" onClick={() => openAgent(row.slug, "schedule")} aria-label={`Edit the schedule of ${row.display.name}`}>
                       Edit
                     </Button>
                   ) : (
@@ -652,6 +710,7 @@ export default function AgentsHome() {
                       <Button
                         size="sm"
                         variant={canPrepareChanges ? "primary" : "secondary"}
+                        leadingIcon={needs.action.kind === "run" && !canPrepareChanges ? <IconPlay size={13} /> : undefined}
                         aria-label={needs.action.kind === "run" ? `${canPrepareChanges ? "Prepare changes" : "Run"} ${formatAgentDisplayName(row.display)}` : undefined}
                         disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
                         title={row.installed.manifestError ? AGENT_COPY.invalidRowHint : undefined}
@@ -684,9 +743,11 @@ export default function AgentsHome() {
             />
           ) : rows.length === 0 ? (
             <EmptyState
-              icon={<IconSearch size={20} />}
-              title="No installed agents match"
-              description="Clear filters or search for another agent."
+              icon={noSchedules ? <IconClock size={20} /> : <IconSearch size={20} />}
+              title={noSchedules ? "No schedules enabled" : "No installed agents match"}
+              description={noSchedules
+                ? "Choose an installed agent to set up a schedule."
+                : "Clear filters or search for another agent."}
               action={
                 <Button onClick={() => {
                   setQuery("");
@@ -696,7 +757,7 @@ export default function AgentsHome() {
                     return next;
                   });
                 }}>
-                  Clear filters
+                  {noSchedules ? "Choose an agent" : "Clear filters"}
                 </Button>
               }
             />
@@ -729,14 +790,6 @@ function toInstalledDisplay(agent: AgentSummary): AgentDisplay {
   };
 }
 
-function nextRunTime(agent: AgentSummary) {
-  const schedule = agent.schedule;
-  if (!schedule?.enabled || schedule.lastSkipReason) return Number.POSITIVE_INFINITY;
-  return schedule.lastScheduledRunAt
-    ? Date.parse(schedule.lastScheduledRunAt) + schedule.intervalSeconds * 1000
-    : Date.parse(agent.installedAt) + schedule.intervalSeconds * 1000;
-}
-
 /** "day", "week", "6 hours", "15 minutes": how often, in words. */
 export function intervalWords(seconds: number): string {
   const unit = (count: number, word: string) => (count === 1 ? word : `${count} ${word}s`);
@@ -764,13 +817,19 @@ function scheduleLine(
   organization: { id: string; name: string } | undefined,
   activeOrganizationId: string | undefined,
   connectors: readonly ConnectorSummary[] | "failed" | undefined,
+  localIds?: string[],
 ): string {
   if (agent.schedule?.lastSkipReason) return agent.schedule.lastSkipReason;
+  const due = scheduleDueAtMs(agent);
+  const calendar = agent.schedule?.calendar;
   const when = !organization
     ? "Paused until it is assigned to an organization."
     : organization.id !== activeOrganizationId
       ? `Runs only while ${organization.name} is active.`
-      : `Next run ${nextRunWords(Math.max(nextRunTime(agent), Date.now()))}.`;
+      : localIds && !localIds.includes(agent.id) ? "Check Where it runs for this schedule."
+      : !Number.isFinite(due) ? "Check the schedule and save a new time."
+      : calendar ? `${due <= Date.now() ? "Due since" : "Next run"} ${localParts(due, calendar.timeZone).date} at ${calendar.time} (${calendar.timeZone}).`
+      : `Next run ${nextRunWords(Math.max(due, Date.now()))}.`;
   return `${when} ${scheduleResults(agent, connectors)}`;
 }
 

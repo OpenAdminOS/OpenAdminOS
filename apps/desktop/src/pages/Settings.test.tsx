@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { Route, Routes, useLocation } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
+import { providerCatalog, type ProviderSummary } from "@openadminos/agent-sdk";
 import Settings from "./Settings";
 import {
   createAwaitingConfirmationRun,
@@ -27,7 +28,91 @@ function provider(id: string) {
   return match;
 }
 
+it("shows approved instructions and withdraws a single instruction in the active organization", async () => {
+  const user = userEvent.setup();
+  const entry = {
+    tenantId: "tenant-1", agentSlug: "review", status: "accepted" as const, source: "chat" as const,
+    reason: "Requested in Chat", createdAt: "2026-11-05T06:00:00.000Z", decidedAt: "2026-11-05T07:00:00.000Z",
+  };
+  let suggestions = [
+    { ...entry, id: "one", text: "Summarize first.", lastIncludedAt: "2026-11-05T08:00:00.000Z" },
+    { ...entry, id: "two", text: "Prefer short answers." },
+    { ...entry, id: "hidden", tenantId: "tenant-2", text: "Private to another organization." },
+  ];
+  const bridge = makeMockBridge({
+    listSelfTrainingSuggestions: async () => suggestions,
+    resetSelfTrainingSuggestions: vi.fn(async input => {
+      suggestions = suggestions.filter(entry => entry.id !== input.suggestionId);
+      return [];
+    }),
+  });
+  renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/chat", bridge });
+  await user.click(await screen.findByText(/Self-training suggestions .*2 approved/));
+  expect(screen.queryByText("Private to another organization.")).toBeNull();
+  expect(screen.getAllByText(/From Chat · Requested in Chat/)).toHaveLength(2);
+  expect(screen.getByText(/Last included in a prompt/)).toHaveTextContent(new Date("2026-11-05T08:00:00.000Z").toLocaleString());
+  expect(screen.getByText(/No recorded prompt use/)).toBeVisible();
+  await user.click(screen.getAllByRole("button", { name: "Withdraw" })[0]!);
+  expect(bridge.resetSelfTrainingSuggestions).toHaveBeenCalledWith({ tenantId: "tenant-1", agentSlug: "review", suggestionId: "one" });
+  await waitFor(() => expect(screen.queryByText("Summarize first.")).toBeNull());
+  expect(screen.getByText("Prefer short answers.")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Reset all" }));
+  expect(bridge.resetSelfTrainingSuggestions).toHaveBeenLastCalledWith({ tenantId: "tenant-1", agentSlug: "review" });
+});
+
 describe("Settings provider section", () => {
+  it("shows a Windows hardware restriction without asking to prepare or test the model", async () => {
+    const windows = providerCatalog.find(entry => entry.id === "windows-ai")!;
+    const detail = "Windows AI needs compatible hardware such as a Copilot+ PC.";
+    const bridge = makeMockBridge({ platform: "windows" }, createMockAppState({ providers: [{ ...windows, status: "error", detail }] }));
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/providers", bridge });
+    expect(await screen.findByText(detail)).toBeVisible();
+    expect(screen.getByRole("radio", { name: "Set Windows AI active" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Install helper|Prepare model|^Test$/ })).toBeNull();
+  });
+
+  it("keeps the Windows AI helper and model setup separate and enables selection only after readiness", async () => {
+    const user = userEvent.setup();
+    const windows = providerCatalog.find(entry => entry.id === "windows-ai")!;
+    let current: ProviderSummary = { ...windows, status: "error", windowsAiSetup: "install" };
+    const getAppState = async () => createMockAppState({ providers: [current] });
+    const setupWindowsAi = vi.fn(async () => {
+      current = current.windowsAiSetup === "install"
+        ? { ...windows, status: "error", windowsAiSetup: "prepare" }
+        : { ...windows, status: "connected", models: ["windows-language-model"] };
+    });
+    const bridge = makeMockBridge({ platform: "windows", getAppState, setupWindowsAi });
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/providers", bridge });
+    const install = await screen.findByRole("button", { name: "Install helper" });
+    expect(setupWindowsAi).not.toHaveBeenCalled();
+    expect(screen.getByRole("radio", { name: "Set Windows AI active" })).toBeDisabled();
+    await user.click(install);
+    const prepare = await screen.findByRole("button", { name: "Prepare model" });
+    expect(setupWindowsAi).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("radio", { name: "Set Windows AI active" })).toBeDisabled();
+    await user.click(prepare);
+    const active = screen.getByRole("radio", { name: "Set Windows AI active" });
+    expect(await within(active.closest("label")!.parentElement!).findByText("Ready")).toBeVisible();
+    expect(active).toBeEnabled();
+    expect(setupWindowsAi).toHaveBeenCalledTimes(2);
+    expect(bridge.testProvider).not.toHaveBeenCalled();
+    expect(bridge.setActiveProvider).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed Windows AI download retryable with the Windows recovery instructions", async () => {
+    const windows = providerCatalog.find(entry => entry.id === "windows-ai")!;
+    const bridge = makeMockBridge({
+      platform: "windows",
+      setupWindowsAi: async () => {
+        throw new Error("Error invoking remote method 'openadminos:setup-windows-ai': Error: Check Windows Update and disk space.");
+      },
+    }, createMockAppState({ providers: [{ ...windows, status: "error", windowsAiSetup: "prepare" }] }));
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/providers", bridge });
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Prepare model" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Check Windows Update and disk space\.$/);
+    expect(screen.getByRole("button", { name: "Prepare model" })).toBeEnabled();
+  });
+
   it("says Installed, not running for a runtime the scan found installed, as the scan does (design round, L)", async () => {
     const providers = mockProviders.map((entry) =>
       entry.id === "lm-studio" ? { ...entry, status: "not-installed" as const, installed: true, models: [] } : entry,
@@ -273,6 +358,21 @@ describe("Settings provider section", () => {
 
     const heading = await screen.findByRole("heading", { name: "Privacy" });
     await waitFor(() => expect(heading).toHaveFocus());
+  });
+
+  it("returns to the selected section even if it is already in the URL", async () => {
+    const user = userEvent.setup();
+    renderRoute(<Settings />, {
+      path: "/settings/:section?", route: "/settings/privacy", bridge: makeMockBridge(),
+    });
+    const heading = await screen.findByRole("heading", { name: "Privacy" });
+    await waitFor(() => expect(heading).toHaveFocus());
+    const root = heading.closest(".app-page-body") as HTMLElement;
+    const scrollTo = vi.fn();
+    root.scrollTo = scrollTo;
+    await user.click(screen.getByRole("button", { name: "Privacy" }));
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(scrollTo).toHaveBeenCalled();
   });
 
   it("sends a legacy Tenants or Connectors section link to Connections", async () => {

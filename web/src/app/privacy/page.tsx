@@ -18,7 +18,7 @@ import {
   websiteSchema,
 } from "../seo";
 
-const LAST_UPDATED = "2026-11-25";
+const LAST_UPDATED = "2026-12-28";
 const TITLE = "Privacy policy";
 const DESCRIPTION =
   "What OpenAdminOS and its service providers process when you use the desktop app, website, downloads, support, or booking.";
@@ -283,8 +283,8 @@ export default function PrivacyPage() {
                 <p>
                   If you submit a support report or share a community agent, our
                   website forwards the submitted content to GitHub to open a public
-                  issue. For support reports, you can preview the exact public title
-                  and issue body on your device. The app requires that preview
+                  issue. For support reports, you can review the exact public title
+                  and issue body on your device. The app requires that review
                   when you include diagnostics. If you change the report, review
                   it again before sending with diagnostics. Diagnostics group
                   counts and activity ages into ranges and summarize errors by
@@ -309,10 +309,9 @@ export default function PrivacyPage() {
                 <h3 className="font-medium text-brand-ink">Booking a call</h3>
                 <p>
                   Our site links to Cal.com, which processes booking details in the
-                  United States on our behalf. Both booking forms require your name
-                  and email address. You can add notes and additional guests&rsquo; email addresses.
-                  The &ldquo;We build an OpenAdminOS agent for you&rdquo; booking also
-                  requires an answer to &ldquo;What should the agent do?&rdquo;
+                  United States on our behalf. To book an agent build call, enter
+                  your name, email address and an answer to &ldquo;What should the agent do?&rdquo;
+                  You can add notes and additional guests&rsquo; email addresses.
                   We use booking details to arrange and hold the call. Calls run on
                   Microsoft Teams in our Microsoft 365 tenant, which is hosted in the EU.
                   We do not record calls.

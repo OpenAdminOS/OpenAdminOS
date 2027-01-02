@@ -13,13 +13,12 @@ Reviews Intune compliance by state, operating system, ownership, enrollment, and
 | Field | Value |
 | --- | --- |
 | Agent ID | `compliance-overview` |
-| Version | `1.1.1` |
+| Agent version | `1.1.1` |
 | Mode | `read` |
 | Tier | `dashboard` |
 | Category | `compliance` |
 | Required Entra tier | `free` |
 | Preferred model | `llama3.1:8b` |
-| Minimum app version | `0.6.3` |
 | Author | OpenAdminOS · verified |
 | Last changed | 2026-11-04 · `6b31f810` |
 

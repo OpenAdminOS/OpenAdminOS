@@ -17,6 +17,7 @@ import {
   providerDataLocation,
   providerDataLocationDetail,
   searchSettings,
+  userFacingFailureReason,
 } from "./index.js";
 
 it("names paired inference destinations and describes what travels over the link", () => {
@@ -124,6 +125,18 @@ describe("v0.4 copy catalog", () => {
       action: { label: "Retry", kind: "retry" },
     });
     expect(chatErrorCopy("Error: bridge failed\n    at /home/user/app/main.js:42").why).toBeUndefined();
+  });
+
+  it("keeps a short provider recovery instruction but withholds technical failure details", () => {
+    expect(userFacingFailureReason("Login expired.\nRun claude login.")).toBe("Login expired. Run claude login.");
+    expect(userFacingFailureReason("Login expired.\r\n\r\nRun claude login.")).toBe("Login expired. Run claude login.");
+    expect(userFacingFailureReason("Failed.\nOpen /home/user/session.log")).toBeUndefined();
+    expect(userFacingFailureReason("Provider failed at /tmp/provider/session.log")).toBeUndefined();
+    expect(userFacingFailureReason("Provider failed at file:///data/session.log")).toBeUndefined();
+    expect(userFacingFailureReason("Failure in \\\\server\\share\\session.log")).toBeUndefined();
+    expect(userFacingFailureReason("Graph denied /users/123 at https://graph.microsoft.com/v1.0/users/123.")).toBeDefined();
+    expect(userFacingFailureReason("Failed.\n    at getToken (session.js:4)")).toBeUndefined();
+    expect(userFacingFailureReason("a".repeat(513))).toBeUndefined();
   });
 });
 

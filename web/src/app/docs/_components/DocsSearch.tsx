@@ -188,6 +188,7 @@ export function DocsSearch({ base }: { base: DocsBase }) {
     setShortcut(/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K");
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
+      if (target?.closest("dialog[open]")) return;
       const typing =
         target?.isContentEditable ||
         /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "");
