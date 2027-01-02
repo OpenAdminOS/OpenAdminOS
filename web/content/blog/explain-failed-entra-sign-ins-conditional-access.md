@@ -28,7 +28,7 @@ The error codes were checked against Microsoft's reference page and error lookup
 
 ## Entra sign-in error codes from Conditional Access
 
-Read a code as a lead, not a verdict. Error codes shown in the sign-in log appear with the prefix `AADSTS` in the browser. Microsoft lists these Conditional Access related codes:
+Read a code as a lead, not a verdict. Microsoft writes these codes with the prefix `AADSTS` followed by the number, for example `AADSTS53002`. Microsoft lists these Conditional Access related codes:
 
 | Code | Microsoft's string | Microsoft's description |
 | --- | --- | --- |
@@ -52,13 +52,13 @@ The table below uses Microsoft's [error code reference](https://learn.microsoft.
 | 130004 | NgcKeyNotFound: the user principal doesn't have the NGC ID key configured | Microsoft gives no remediation. Open the failed entry and note the user, the app and the device. |
 | 70046 | The session has expired or is invalid due to re-authentication checks by Conditional Access | Microsoft gives no remediation. Read the Conditional Access tab of the entry for the policies that were evaluated. See [errors 70046, 70043 and 50078](/blog/entra-error-70046-70043-50078-session-expired). |
 | 70043 | BadTokenDueToSignInFrequency: the refresh token has expired or is invalid due to sign-in frequency checks by Conditional Access | Microsoft gives no remediation. Check which sign-in frequency policy applied to the user and the app. |
-| 50078 | UserStrongAuthExpired: the presented multifactor authentication has expired due to policies configured by the administrator, and the user must refresh it | Check whether the user completed multifactor authentication afterwards, and which session policy applied. |
+| 50078 | UserStrongAuthExpired: the presented multifactor authentication has expired due to policies configured by the administrator, and the user must refresh it | Check whether the user completed multifactor authentication afterwards, and whether a session policy applied. |
 | 50142 | Password change is required due to a Conditional Access policy | Microsoft gives no remediation. Read the Conditional Access tab for the policy that requires the password change. |
 | 50125 | PasswordResetRegistrationRequiredInterrupt: sign-in was interrupted because of a password reset or password registration entry. Authentication was blocked because the user needs to provide password reset information, and the next interactive sign-in asks for it. | Check whether an interactive sign-in by the same user follows. Microsoft says the app should trigger it next. |
 | 50097 | DeviceAuthenticationRequired: device authentication is required. Microsoft says this is not an error but an interrupt, caused by a Conditional Access policy or by an app or resource that requested the device ID in a token. | Check the log for whether the device authentication challenge passed or failed. The code alone is not a failure by the user. |
 | 90135 | The user decided not to continue the authentication. No remediation is required. | Nothing to fix. Microsoft says no remediation is required, so read it as a choice by the user and not as a policy block. |
 | 90094 | AdminConsentRequired: administrator consent is required | Check whether an admin has granted consent to the app. See [how to fix admin consent errors](/blog/fix-admin-consent-errors-ai-app-microsoft-graph) and [consent and sign-in errors](https://docs.openadminos.com/troubleshooting/consent-errors). |
-| 90095 | AdminConsentRequiredRequestAccess: in the admin consent workflow, an interrupt that tells the user to ask the admin for consent | Microsoft gives no remediation. The user was told to ask an admin for consent, so look for that request. See [consent and sign-in errors](https://docs.openadminos.com/troubleshooting/consent-errors). |
+| 90095 | AdminConsentRequiredRequestAccess: in the admin consent workflow, an interrupt that tells the user to ask the admin for consent | Microsoft gives no remediation. Check whether the user submitted an admin consent request. See [consent and sign-in errors](https://docs.openadminos.com/troubleshooting/consent-errors). |
 | 530035 | BlockedBySecurityDefaults: access was blocked by security defaults because the request used legacy authentication or was deemed unsafe by the security defaults policies | Check the `clientAppUsed` value of the entry for a legacy client, and check whether security defaults are on for the tenant. |
 | 50053 | Two possible reasons: IdsLocked, where the account is locked after too many sign-ins with an incorrect user ID or password, or a sign-in from an IP address with malicious activity | Microsoft says to find the failed sign-in with error code 50053 in the sign-in logs and read its **Failure reason**. The error code reference names Cloud Application Administrator as the minimum role for this check, while Microsoft's activity log page names Reports Reader as the least privileged role for the logs. |
 

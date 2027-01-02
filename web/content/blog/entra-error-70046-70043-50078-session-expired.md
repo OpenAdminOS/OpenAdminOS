@@ -26,7 +26,7 @@ We make OpenAdminOS. Microsoft pages and the error lookup were read on 2027-01-0
 | Code | What Microsoft says | What to check |
 | --- | --- | --- |
 | 70046 | The session has expired or is invalid due to re-authentication checks by Conditional Access. | Read the Conditional Access tab and Session Lifetime Policies Applied in the log entry. |
-| 70043 | BadTokenDueToSignInFrequency. The refresh token has expired or is invalid due to sign-in frequency checks by Conditional Access. The message also gives the issue date of the token and the maximum allowed lifetime. | Compare the token issue date with the sign-in frequency value of the policy that applied. |
+| 70043 | BadTokenDueToSignInFrequency. The refresh token has expired or is invalid due to sign-in frequency checks by Conditional Access. The message also gives the issue date of the token and the maximum allowed lifetime. | Compare the age of the token at the failed request with the maximum allowed lifetime in the message. Then check the sign-in frequency policy that applied. |
 | 70044 | The session has expired or is invalid due to sign-in frequency checks by Conditional Access. | Look for a sign-in frequency policy in the log entry. |
 | 50078 | UserStrongAuthExpired. Presented multifactor authentication has expired due to policies configured by your administrator. The user must refresh the multifactor authentication to access the named resource. | Check which policy or setting limits the age of the MFA result for that resource. |
 | 50133 | SsoArtifactRevoked. The session isn't valid due to password expiration or recent password change. | Check for a password change or reset. Microsoft calls this expected. |
@@ -56,7 +56,7 @@ The Authentication Details tab can initially show incomplete or inaccurate data 
 | Sign-in frequency, periodic | Asks for reauthentication after a number of hours or days. Applies to the first and second factor. |
 | Sign-in frequency, every time | Requires full reauthentication when the session is evaluated. The policy allows five minutes of clock skew, so users are not prompted more often than once every five minutes. |
 | Remember multifactor authentication | A value of 1 to 365 days. It sets a persistent cookie when the user selects the option to not be asked again. |
-| Persistent browser session | Lets users stay signed in after they close and reopen the browser. It needs all cloud apps selected. |
+| Persistent browser session | Controls whether users stay signed in after they close and reopen the browser. It needs all cloud apps selected. |
 
 The most restrictive policy decides when the user must reauthenticate.
 
@@ -92,7 +92,7 @@ To list the policies and their session controls, call:
 
 `GET /identity/conditionalAccess/policies?$select=displayName,state,sessionControls`
 
-Read `sessionControls.signInFrequency`. It has these properties:
+Read `sessionControls.signInFrequency`. The properties to check are:
 
 - `isEnabled` shows whether the control is on.
 - `frequencyInterval` is `timeBased` or `everyTime`. The enum also has `unknownFutureValue`.
@@ -101,7 +101,7 @@ Read `sessionControls.signInFrequency`. It has these properties:
 
 For delegated access, the call needs Policy.Read.All, and the signed-in user needs a supported role or a custom role with the required permissions. The supported built-in roles are Global Secure Access Administrator, Security Reader, Security Administrator, Global Reader and Conditional Access Administrator. The first three give read access to standard properties only.
 
-When you look for the cause, ignore policies whose state is disabled or report-only. Report-only policies are evaluated but not enforced.
+When you look for the cause, ignore policies that were disabled or report-only at the time of the failed sign-in. Use the log entry for this, because the policy state may have changed since. Report-only policies are not enforced.
 
 Test a change with the What If tool and with report-only mode first. In the Entra admin center, Microsoft names Conditional Access Administrator as the minimum role for changing these policies. Do not lengthen the frequency only to hide the error. It is a security setting, so decide with whoever owns the policy.
 
@@ -157,7 +157,7 @@ It is UserStrongAuthExpired. The MFA result the user presented has expired due t
 
 ### Is 70043 a sign of an attack?
 
-The code names a refresh token that is expired or invalid under sign-in frequency checks. It does not prove or rule out an attack. To judge a specific entry, check the location, the device and the risk information in the same log entry. Note that Microsoft says an IP address is not a definitive sign of physical location.
+The code names a refresh token that is expired or invalid under sign-in frequency checks. It does not prove or rule out an attack. To judge a specific entry, check the location, the device and the risk information in the same log entry. Microsoft says an IP address is not a definitive sign of physical location. For non-interactive sign-ins by confidential clients, the log shows the IP address from the original token issuance, not the source of the refresh request.
 
 ### How do I stop the repeated prompts?
 
