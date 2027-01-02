@@ -351,7 +351,7 @@ function Ledger({ server, onDark = false }: { server: McpServerSummary; onDark?:
   return (
     <div className={`grid gap-1.5 text-sm ${muted}`}>
       <div className="flex items-center gap-2"><IconShield size={13} className="shrink-0" /><span>{signedIn ? server.organization ? `Read only · ${server.organization.name}` : CONNECT_MICROSOFT_FIRST : "No tenant access · read only"}</span></div>
-      <div className={`flex items-center gap-2 ${outbound}`}><IconCloud size={13} className="shrink-0" /><span className="[overflow-wrap:anywhere]">{signedIn ? "Graph queries go to" : "Sends tool queries to"} {server.host}</span></div>
+      <div className={`flex items-center gap-2 ${outbound}`}><IconCloud size={13} className="shrink-0" /><span className={signedIn ? "[overflow-wrap:anywhere]" : undefined}>{signedIn ? "Graph queries go to" : "Sends tool queries to"} {server.host}</span></div>
       <div className="flex items-center gap-2"><IconExternal size={13} className="shrink-0" /><span>{server.builtIn ? "Built in: this device calls the public API" : `Tool calls run at ${server.publisher}`}</span></div>
     </div>
   );
