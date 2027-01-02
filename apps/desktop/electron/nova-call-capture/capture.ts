@@ -138,8 +138,6 @@ export class CallCapture {
         }
         if (data.length < size + frameHeaderBytes) break;
 
-        clearTimeout(liveness);
-        liveness = setTimeout(interrupt, timeouts.recovery);
         if (validReady) {
           ready = true;
           stable = setTimeout(() => { this.failures = 0; }, this.options.stableMs ?? stableCaptureMs);
@@ -159,6 +157,11 @@ export class CallCapture {
           }
           if (current() && hearingAudio) this.options.onPcm(Buffer.from(pcm));
         }
+        if (!current()) return;
+        clearTimeout(liveness);
+        // An idle Mac sends silence while the permission prompt is still open.
+        // Only audible playback proves that macOS granted access.
+        liveness = setTimeout(interrupt, initial && !lastNonzero ? timeouts.initial : timeouts.recovery);
         data = data.subarray(frameHeaderBytes + size);
       }
       if (current()) this.pending = Buffer.from(data);

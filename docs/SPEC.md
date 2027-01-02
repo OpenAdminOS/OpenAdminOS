@@ -1414,7 +1414,10 @@ running macOS 14.2 or later. The helper requests macOS system audio
 permission and excludes OpenAdminOS and audio processes inside its bundle.
 It sends mono 16 kHz PCM to Electron main over a bounded pipe. A change in
 the excluded processes, audio route, or capture format discards the partial
-segment and rebuilds the tap. Nova shows **Reconnecting audio** during up to
+segment and rebuilds the tap. macOS stops calling the tap when no other app is
+playing, so the helper then sends the equivalent silence and Nova shows that it
+is waiting for playback. If another app is playing and no samples arrive, the
+helper sends nothing and capture restarts. Nova shows **Reconnecting audio** during up to
 three retries and offers **Start again** when recovery runs out. **Stop**
 clears speech and suggestions immediately, closes the control pipe and cancels
 pending retries. Nova shows **Stopping capture** until the helper exits. If

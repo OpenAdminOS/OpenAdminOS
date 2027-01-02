@@ -168,3 +168,35 @@ test("a stalled helper closes its control pipe and starts recovery", { timeout: 
   assert.equal(children[0]!.stdin.writableEnded, true);
   assert.deepEqual(states, ["starting", "reconnecting"]);
 });
+
+test("silence from an idle Mac keeps a rebuilt helper alive until playback starts", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { children, states, samples } = captureFixture(t);
+  const silence = Buffer.from([2, 4, 0, 0, 0, 0, 0]);
+  // Nova's first speech changes the excluded processes before any playback.
+  children[0]!.finish(75);
+  t.mock.timers.tick(0);
+  const rebuilt = children[1]!;
+  rebuilt.stdout.write(Buffer.concat([ready, silence]));
+  for (let elapsed = 0; elapsed < 60_000; elapsed += 4_000) {
+    t.mock.timers.tick(4_000);
+    rebuilt.stdout.write(silence);
+  }
+  rebuilt.stdout.write(pcm);
+  assert.equal(children.length, 2);
+  assert.deepEqual(states, ["starting", "reconnecting", "waiting-audio", "capturing"]);
+  assert.deepEqual(samples, [pcm.subarray(3)]);
+  t.mock.timers.tick(5_000);
+  assert.equal(states.at(-1), "reconnecting");
+});
+
+test("silence does not shorten the first helper's wait for the permission prompt", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { children, states } = captureFixture(t);
+  children[0]!.stdout.write(Buffer.concat([ready, Buffer.from([2, 4, 0, 0, 0, 0, 0])]));
+  t.mock.timers.tick(89_000);
+  assert.equal(states.at(-1), "waiting-audio");
+  children[0]!.stdout.write(pcm);
+  t.mock.timers.tick(5_000);
+  assert.equal(states.at(-1), "reconnecting");
+});

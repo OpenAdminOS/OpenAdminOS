@@ -9,6 +9,9 @@ private let retry: Int32 = 75
 private let permissionDenied: Int32 = 77
 private let maxPcmBytes = 4092
 private let maxInputFrames: AVAudioFrameCount = 16_384
+private let outputRate = 16_000
+private let idleAfter: UInt64 = 500_000_000
+private let idleInterval: UInt64 = 100_000_000
 
 private struct AudioFailure: Error {
     let status: OSStatus
@@ -64,6 +67,16 @@ private func excludedProcesses(_ processes: [AudioObjectID], parent: pid_t, appP
     }
 }
 
+private func isPlaying(_ process: AudioObjectID) throws -> Bool {
+    var playing: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    var address = property(kAudioProcessPropertyIsRunningOutput)
+    let status = AudioObjectGetPropertyData(process, &address, 0, nil, &size, &playing)
+    if status == kAudioHardwareBadObjectError { return false }
+    try require(status)
+    return playing != 0
+}
+
 // HAL only copies into preallocated slots. The control queue owns conversion,
 // process enumeration, and pipe writes. Overflow discards the generation.
 private final class AudioRing {
@@ -105,6 +118,13 @@ private final class AudioRing {
         queued += 1
     }
 
+    /// Playback may resume at any sample time after the device was idle.
+    func expectGap() {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        sampleTime = nil
+    }
+
     func read(into target: AVAudioPCMBuffer) throws -> Bool {
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
@@ -133,6 +153,10 @@ private final class Capture {
     private var exclusions: [AudioObjectID] = []
     private var knownProcesses: [AudioObjectID] = []
     private var frame = [UInt8](repeating: 0, count: maxPcmBytes + 3)
+    private let silence = [UInt8](repeating: 0, count: maxPcmBytes)
+    private var coveredUntil: UInt64 = 0
+    private var idleCheckedAt: UInt64 = 0
+    private var idle = false
 
     init(parent: pid_t, appPath: String) {
         self.parent = parent
@@ -194,7 +218,7 @@ private final class Capture {
         guard let source = AVAudioFormat(streamDescription: &stream),
               source.channelCount == 1, source.commonFormat == .pcmFormatFloat32,
               let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: maxInputFrames),
-              let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
+              let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(outputRate), channels: 1, interleaved: true),
               let converter = AVAudioConverter(from: source, to: target),
               let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: maxInputFrames) else {
             finish(retry)
@@ -223,6 +247,7 @@ private final class Capture {
         try verifyExclusions()
         try require(AudioDeviceStart(device, io))
         running = true
+        coveredUntil = DispatchTime.now().uptimeNanoseconds
 
         let pump = DispatchSource.makeTimerSource(queue: queue)
         self.pump = pump
@@ -231,13 +256,35 @@ private final class Capture {
         pump.setEventHandler { [self] in
             do {
                 for _ in 0..<8 {
-                    guard try ring.read(into: input) else { return }
+                    guard try ring.read(into: input) else {
+                        try fillIdle(ring)
+                        return
+                    }
+                    idle = false
+                    coveredUntil = DispatchTime.now().uptimeNanoseconds
                     try verifyExclusions()
                     convert(converter, input: input, output: output)
                 }
             } catch { finish(error) }
         }
         pump.resume()
+    }
+
+    /// macOS stops calling a tap while nothing it can hear is playing, including
+    /// when only excluded processes play. Send the silence that represents, so
+    /// Electron can tell an idle Mac from a stalled tap. If another process is
+    /// playing and no samples arrive, stay quiet and let Electron's timeout recover.
+    private func fillIdle(_ ring: AudioRing) throws {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard idle || now - coveredUntil >= idleAfter, now - idleCheckedAt >= idleInterval else { return }
+        idleCheckedAt = now
+        idle = try !knownProcesses.contains { try !exclusions.contains($0) && isPlaying($0) }
+        guard idle else { return }
+        ring.expectGap()
+        // Cover the elapsed time so speech timestamps do not drift across pauses.
+        let elapsed = min(now - coveredUntil, 1_000_000_000)
+        coveredUntil = now
+        silence.withUnsafeBytes { send($0.baseAddress!, bytes: Int(elapsed) / (1_000_000_000 / outputRate) * 2, repeating: true) }
     }
 
     private func verifyExclusions() throws {
@@ -265,13 +312,16 @@ private final class Capture {
         if status == .error { finish(retry) }
         let length = Int(output.frameLength) * MemoryLayout<Int16>.size
         guard length > 0, let data = output.int16ChannelData?[0] else { return }
+        send(UnsafeRawPointer(data), bytes: length)
+    }
+
+    private func send(_ pcm: UnsafeRawPointer, bytes: Int, repeating: Bool = false) {
         if !announced {
             emit(kind: 1, payload: nil, bytes: 0)
             announced = true
         }
-        let pcm = UnsafeRawPointer(data)
-        for offset in stride(from: 0, to: length, by: maxPcmBytes) {
-            emit(kind: 2, payload: pcm + offset, bytes: min(length - offset, maxPcmBytes))
+        for offset in stride(from: 0, to: bytes, by: maxPcmBytes) {
+            emit(kind: 2, payload: repeating ? pcm : pcm + offset, bytes: min(bytes - offset, maxPcmBytes))
         }
     }
 

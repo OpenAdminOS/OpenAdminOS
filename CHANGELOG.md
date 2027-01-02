@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Keep Nova call assist running when Nova's own speech is the first sound on a quiet Mac.
+- Transcribe call assist audio with the local speech recognizer selected in Settings.
 - Settings search shows Nova call assist only on supported Macs where IT allows local voice.
 - Keep Nova shortcut and call assist availability current when desktop updates arrive out of order.
 - Stop Nova call assist on an automatic provider switch or when a refresh finds the local model missing or changed.
