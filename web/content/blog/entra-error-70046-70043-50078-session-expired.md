@@ -17,7 +17,7 @@ secondary_keywords:
 
 # Entra sign-in errors 70046, 70043 and 50078: why the session expired and what to check
 
-These codes mean Entra ID wants the user to authenticate again, because a session, refresh token or MFA result is older than a policy allows. 70043 and 70044 name sign-in frequency. 70046 names re-authentication checks by Conditional Access. 50078 is an expired MFA result. They are not by themselves a sign of a wrong password or a broken app. Find the policy in the sign-in log entry before you change anything.
+These codes mean Entra ID wants the user to authenticate again, because the session or refresh token has expired or is invalid under Conditional Access checks, or the earlier MFA result has expired. 70043 and 70044 name sign-in frequency. 70046 names re-authentication checks by Conditional Access. 50078 is an expired MFA result. They are not by themselves a sign of a wrong password or a broken app. Find the policy in the sign-in log entry before you change anything.
 
 We make OpenAdminOS. Microsoft pages and the error lookup were read on 2027-01-02.
 
@@ -32,10 +32,10 @@ We make OpenAdminOS. Microsoft pages and the error lookup were read on 2027-01-0
 | 50133 | SsoArtifactRevoked. The session isn't valid due to password expiration or recent password change. | Check for a password change or reset. Microsoft calls this expected. |
 | 50173 | The provided grant has expired because it was revoked, and a fresh auth token is needed. The user might have changed or reset the password. | Check for a password change, an expired refresh token or an admin revocation. |
 | 700082 | The refresh token has expired due to inactivity. | Expected part of the token lifecycle. The user did not use the app for an extended period. |
-| 70008 | ExpiredOrRevokedGrant. The refresh token has expired due to inactivity. | Same as 700082. The app asks the user to sign in again. |
+| 70008 | ExpiredOrRevokedGrant. The authorization code or refresh token has expired due to inactivity. | Expected. The app asks the user to sign in again. |
 | 50089 | Authentication failed due to flow token expired. | Expected. Auth codes, refresh tokens and sessions expire or are revoked, and the app requests a new login. |
 
-70044 and 70046 appear only in [Microsoft's error lookup](https://login.microsoftonline.com/error?code=70046) and not on the [error reference page](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes). Microsoft gives no remediation for 70043, 70044, 70046 and 50078. The "What to check" entries for those four codes are our suggestions, not Microsoft guidance.
+70044 and 70046 appear only in [Microsoft's error lookup](https://login.microsoftonline.com/error?code=70046) and not on the [error reference page](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes). The lookup has no separate remediation text for 70043, 70044, 70046 and 50078. The 50078 message itself tells the user to refresh multifactor authentication. The "What to check" entries for those four codes are our suggestions, not Microsoft guidance.
 
 ## Find the policy behind the error
 
@@ -67,16 +67,16 @@ Microsoft documents these causes:
 - Sign-in frequency set to every time, without MFA, can cause sign-in looping.
 - Remember multifactor authentication together with sign-in frequency might prompt users unexpectedly. Microsoft says to disable Remember MFA before you use sign-in frequency.
 - Different frequencies for Exchange Online and SharePoint Online. Microsoft recommends equal prompt frequency for these apps.
-- A device without an identity in Entra ID. Each app has its own refresh token, so MFA prompts once per app.
+- A device without an identity in Entra ID. Apps there can use refresh tokens that are not shared, so users might see a separate MFA prompt for several apps.
 - Entra registered devices. Unlocking the device or signing in does not satisfy sign-in frequency.
 - Joined devices. Unlock or interactive sign-in refreshes the Primary Refresh Token every four hours. The prompt can therefore come at a different time than you expect.
 - Every time is used for Microsoft 365 apps. Microsoft recommends time-based sign-in frequency for them.
 
 ## When it is not sign-in frequency
 
-A password change or an admin revocation gives 50133 or 50173. Inactivity gives 700082 or 70008. Neither is a Conditional Access session control.
+Error 50133 points to password expiration or a recent password change. Error 50173 points to a password change or reset, an expired refresh token or a revocation by an administrator. Errors 700082 and 70008 point to inactivity. None of these messages names a Conditional Access session control.
 
-Refresh token lifetime is not configurable. For member users, Microsoft lists these lifetimes:
+Refresh token lifetime is not configurable. For member users, except those who sign in with an email one-time passcode, Microsoft lists these lifetimes:
 
 | Client type | Lifetime |
 | --- | --- |
@@ -95,15 +95,15 @@ To list the policies and their session controls, call:
 Read `sessionControls.signInFrequency`. It has these properties:
 
 - `isEnabled` shows whether the control is on.
-- `value` is the number of days or hours.
-- `type` is `days` or `hours`.
-- `frequencyInterval` is `timeBased` or `everyTime`.
+- `frequencyInterval` is `timeBased` or `everyTime`. The enum also has `unknownFutureValue`.
+- `value` is the number of days or hours for a time-based interval. It can be null for `everyTime`.
+- `type` is `days` or `hours` for a time-based interval. It can also be null for `everyTime`.
 
-The call needs the delegated permission Policy.Read.All. The signed-in user also needs a supported role: Global Secure Access Administrator, Security Reader, Security Administrator, Global Reader or Conditional Access Administrator. The first three give read access to standard properties only.
+For delegated access, the call needs Policy.Read.All, and the signed-in user needs a supported role or a custom role with the required permissions. The supported built-in roles are Global Secure Access Administrator, Security Reader, Security Administrator, Global Reader and Conditional Access Administrator. The first three give read access to standard properties only.
 
 When you look for the cause, ignore policies whose state is disabled or report-only. Report-only policies are evaluated but not enforced.
 
-Test a change with the What If tool and with report-only mode first. Changing a policy needs at least the Conditional Access Administrator role. Do not lengthen the frequency only to hide the error. It is a security setting, so decide with whoever owns the policy.
+Test a change with the What If tool and with report-only mode first. In the Entra admin center, Microsoft names Conditional Access Administrator as the minimum role for changing these policies. Do not lengthen the frequency only to hide the error. It is a security setting, so decide with whoever owns the policy.
 
 ## Group these failures with an AI agent
 
@@ -113,7 +113,7 @@ It has limits. It reads interactive sign-ins only. It does not read Authenticati
 
 The [Conditional Access explainer](https://docs.openadminos.com/agents/conditional-access-explainer) reads the policy set, including session controls, with Policy.Read.All. Neither agent changes a policy.
 
-With a local model, the prompt is processed on the device. With a hosted provider, it goes to that provider. Graph calls always go to Microsoft. See [download](/download) and the [trust model](/trust-model).
+With a model that runs on your device, the prompt is processed there. With a hosted provider, it goes to that provider. Graph calls always go to Microsoft. See [download](/download) and the [trust model](/trust-model).
 
 ## Related guides and sources
 
@@ -145,7 +145,7 @@ OpenAdminOS is an independent project and is not made or endorsed by Microsoft.
 
 ### What does error 70046 mean?
 
-Microsoft's text in the error lookup is that the session has expired or is invalid due to re-authentication checks by Conditional Access. Microsoft gives no remediation for it. What to check is the Conditional Access tab and Session Lifetime Policies Applied in the sign-in log entry, to see which policy applied. The code alone does not say the password is wrong.
+Microsoft's text in the error lookup is that the session has expired or is invalid due to re-authentication checks by Conditional Access. The lookup has no separate remediation text for it. What to check is the Conditional Access tab and Session Lifetime Policies Applied in the sign-in log entry, to see which policy applied. The code alone does not say the password is wrong.
 
 ### What is the difference between 70043 and 70046?
 
@@ -153,11 +153,11 @@ Microsoft's text in the error lookup is that the session has expired or is inval
 
 ### What does error 50078 mean?
 
-It is UserStrongAuthExpired. The MFA result the user presented has expired due to policies configured by the administrator, and the user must refresh the multifactor authentication to access the named resource. Microsoft gives no remediation. What to check is which policy or setting limits the age of the MFA result, such as sign-in frequency or Remember multifactor authentication.
+It is UserStrongAuthExpired. The MFA result the user presented has expired due to policies configured by the administrator, and the user must refresh the multifactor authentication to access the named resource. What to check is which policy or setting limits the age of the MFA result, such as sign-in frequency or Remember multifactor authentication.
 
 ### Is 70043 a sign of an attack?
 
-The code alone names an expired token. It does not prove or rule out an attack. To judge a specific entry, check the location, the device and the risk information in the same log entry. Note that Microsoft says an IP address is not a definitive sign of physical location.
+The code names a refresh token that is expired or invalid under sign-in frequency checks. It does not prove or rule out an attack. To judge a specific entry, check the location, the device and the risk information in the same log entry. Note that Microsoft says an IP address is not a definitive sign of physical location.
 
 ### How do I stop the repeated prompts?
 
