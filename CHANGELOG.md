@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Update js-yaml to 4.3.3 and ws to 8.23.4 to patch security vulnerabilities.
+
 - Keep existing Marketplace host names wrapped at word boundaries when showing signed-in Microsoft tools.
 
 - Protect tenant values in Microsoft MCP Graph responses with request diagnostics, including records beyond the Chat output limit.
