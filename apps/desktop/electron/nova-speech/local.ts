@@ -393,7 +393,7 @@ export class LocalSpeech {
         return { text: correctAdminTerms(result.text) };
       },
       stop: () => runtime.stop(),
-    }, () => runtime.transcribe(new Uint8Array(16_000), packs, language, signal, preferred), signal, setup);
+    }, () => runtime.transcribe(new Uint8Array(16_000), packs, language, AbortSignal.any([signal, AbortSignal.timeout(60_000)]), preferred), signal, setup);
   }
 
   private async checkCallRuntime<T extends { stop(): void }>(runtime: T, check: () => Promise<unknown>, signal: AbortSignal, setup: string): Promise<T> {

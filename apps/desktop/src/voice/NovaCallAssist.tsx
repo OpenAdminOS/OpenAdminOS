@@ -139,7 +139,7 @@ export function NovaCallAssist({ close }: { close: () => void }) {
               <p>Play audio from your call. If Nova still hears nothing, check system audio access in Privacy & Security.</p>
               <Button size="sm" variant="ghost" className="self-start" onClick={() => void action({ action: "settings" })}>Open Privacy & Security</Button>
             </>}
-            {view.speechSkipped && <p role="status">Nova skipped some audio. Local transcription could not keep up.</p>}
+            {view.speechSkipped && <p role="status">Nova skipped some audio. Transcription fell behind, or the spoken language is not installed. Check languages in Settings &gt; Nova.</p>}
             {!!view.answer && <div className="nova-call-answer" role="region" aria-label="Suggested answer" tabIndex={0}>
               <h3>Suggested answer</h3>
               <p>{view.answer}</p>
