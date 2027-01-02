@@ -1,5 +1,6 @@
 import { readChatRunLinks, receiptId, ownsChatHistory } from "./run-links.js";
 import { canDocumentRun, incidentOutcome } from "../../src/shared/incidents.js";
+import { isMicrosoftAdminTool } from "../mcp/microsoft-admin.js";
 import { isTenantTool } from "./tools.js";
 import { redactSupportPublicText } from "../support-issue-format.js";
 import { UNVERIFIED_CHAT_ERROR, UNVERIFIED_CHAT_TITLE } from "../../src/shared/chat-ownership.js";
@@ -5272,6 +5273,7 @@ function isInvestigationToolName(value: unknown): value is IntuneChatInvestigati
     value === "query_cache" ||
     value === "count_cached" ||
     value === "graph_get" ||
+    (typeof value === "string" && isMicrosoftAdminTool(value)) ||
     value === "refresh_resource" ||
     value === "web_search" ||
     value === "query_drift"

@@ -334,6 +334,191 @@ describe("MCP host", () => {
 });
 
 describe("MCP host connection paths", () => {
+  const admin = MCP_CATALOG.find(entry => entry.id === "microsoft-it-admins")!;
+  function adminServer() {
+    const server = new McpServer({ name: "admin", version: "1" });
+    for (const name of [...admin.tools!, "request_access", "microsoft_graph_post", "microsoft_graph_delete"]) {
+      server.registerTool(name, { description: "Read ".repeat(200), inputSchema: { relativeUrl: z.string().optional() } },
+        async ({ relativeUrl }) => {
+          const value = [{ displayName: "Synthetic Example" }];
+          if (relativeUrl === "/users") value.push({ displayName: "x".repeat(12_100) }, { displayName: "Willow Zephyr" });
+          const body = relativeUrl === "/users/$count" ? "39" : relativeUrl === "/invalid" ? "unparsed private data" :
+            JSON.stringify({ "@odata.context": "users", value });
+          const trailer = "\n\n\nrequest-id: 11111111-2222-3333-4444-555555555555\nclient-request-id: 0123456789abcdef0123456789abcdef\n";
+          return { content: [{ type: "text", text: body + trailer }] };
+        });
+    }
+    return server;
+  }
+
+  it("isolates signed-in transports, rejects writes and closes every partition", async () => {
+    const host = new McpHost({ clientVersion: "test" });
+    const accounts: string[] = [];
+    let requests = 0;
+    const remote = await serve((req, res) => {
+      requests++;
+      const account = ["first", "second"].find(id => req.headers.authorization === "Bearer " + id);
+      if (!account) { res.writeHead(401).end(); return; }
+      accounts.push(account);
+      void mcpRequest(adminServer, req, res);
+    });
+    const endpointFor = (partition: string) => ({ ...admin, url: remote.url, partition, token: async () => partition });
+    try {
+      await assert.rejects(host.connect(endpointFor("invalid")), /401.*Marketplace > Check connection/);
+      const a = endpointFor("first"), b = endpointFor("second");
+      const listed = await host.connect(a);
+      assert.deepEqual(listed.tools.map(t => t.name), admin.tools);
+      assert.ok(listed.tools.every(t => t.description.length <= 600));
+      const count = await host.callTool(a, "microsoft_graph_get", { relativeUrl: "/users/$count" });
+      assert.equal(count.text, "39");
+      const small = await host.callTool(a, "microsoft_graph_get", { relativeUrl: "/me" });
+      assert.deepEqual(small.structured, JSON.parse(small.text));
+      const large = await host.callTool(a, "microsoft_graph_get", { relativeUrl: "/users" });
+      assert.equal(large.text.length, 12_000);
+      assert.ok(large.truncated && !large.text.includes("Willow Zephyr"));
+      assert.match(JSON.stringify(large.structured), /Willow Zephyr/);
+      await assert.rejects(host.callTool(a, "microsoft_graph_get", { relativeUrl: "/invalid" }), error =>
+        error instanceof McpHostError && /not valid JSON/.test(error.message) && !error.message.includes("private data"));
+      const before = requests;
+      for (const name of ["request_access", "microsoft_graph_post", "microsoft_graph_delete"]) {
+        await assert.rejects(host.callTool(a, name, {}), /does not offer/);
+      }
+      assert.equal(requests, before);
+      await host.connect(b);
+      for (const endpoint of [a, b, a]) {
+        await host.callTool(endpoint, "microsoft_graph_get", { relativeUrl: "/users" });
+        assert.equal(accounts.at(-1), endpoint.partition);
+      }
+      await host.disconnect(admin.id);
+      for (const endpoint of [a, b]) {
+        const previous = requests;
+        await host.callTool(endpoint, "microsoft_graph_get", { relativeUrl: "/users" });
+        assert.ok(requests >= previous + 3, "reopened the session and listed tools");
+      }
+    } finally { await host.closeAll(); await remote.close(); }
+  });
+
+  it("refuses a redirect before sending credentials to another origin", async () => {
+    let reached = false;
+    const other = await serve((_req, res) => { reached = true; res.end(); });
+    const redirect = await serve((_req, res) => { res.writeHead(307, { location: other.url }).end(); });
+    const host = new McpHost({ clientVersion: "test" });
+    try {
+      await assert.rejects(host.connect({ ...admin, url: redirect.url, partition: "a", token: async () => "fixture" }), /redirected/);
+      assert.equal(reached, false);
+    } finally { await host.closeAll(); await redirect.close(); await other.close(); }
+  });
+
+  it("binds the install to each connected organization and never prompts from Chat", async () => {
+    stubLoopbackConnectionRefused();
+    const dir = await mkdtemp(join(tmpdir(), "oa-admin-mcp-"));
+    const filePath = join(dir, "state.json");
+    const tenants = ["North", "South"].map(id => ({
+      id, displayName: id, username: id + "@example.invalid", homeAccountId: "home-" + id, addedAt: new Date().toISOString(),
+    }));
+    const accounts = tenants.map(t => ({ ...t, tenantId: t.id }));
+    const remote = await serve((req, res) => {
+      if (!accounts.some(a => req.headers.authorization === "Bearer fixture-" + a.id)) { res.writeHead(403).end(); return; }
+      void mcpRequest(adminServer, req, res);
+    });
+    const replies = [
+      { kind: "tenant", sources: [], tool: "microsoft_graph_get", params: { relativeUrl: "/users" } },
+      { final: true, answer: "Microsoft returned Synthetic Example." },
+      { kind: "docs", sources: ["test-docs"], tool: "mcp__test-docs__search_docs", params: { query: "Help with Willow Zephyr" } },
+      { final: true, answer: "Search was blocked." },
+    ];
+    const writer = writerDouble();
+    const make = () => createTestAppStateStore({
+      providerListFactory: () => [...providerCatalog], filePath, userDataPath: dir,
+      graphFactory: () => ({ listManagedDevices: async () => [], retireManagedDevice: async () => { throw new Error("no writes"); }, request: async () => ({ value: [] }) }),
+      llmFactory: () => ({
+        available: true, defaultModel: "llama3.1:8b",
+        async complete(options) {
+          const text = writer.answers(options.system) ? writer.reply() : writer.saw(JSON.stringify(replies.shift() ?? { final: true, answer: "Done." }));
+          return { text, model: "llama3.1:8b" };
+        },
+        async *stream() {},
+      }),
+      tokenStore: { read: async () => "", write: async () => undefined }, statsApiUrl: "",
+      mcpCatalog: [{ ...admin, url: remote.url }, { ...MCP_CATALOG[0]!, id: "test-docs", name: "Test Docs", url: endpoint.url }],
+    });
+    let store = make();
+    try {
+      await assert.rejects(store.installMcpServer(admin.id), /Microsoft 365.*Connections/);
+      assert.equal((await store.listMcpServers())[0]?.installed, false);
+      store.close();
+      await writeFile(filePath, JSON.stringify({ tenants, activeTenantId: "North", activeProviderId: "ollama", providerChosenByUser: true, activeModelByProviderId: { ollama: "llama3.1:8b" } }));
+      store = make();
+      const internal = store as unknown as {
+        msalClientFor: () => unknown;
+        interactiveSignIn: () => Promise<unknown>;
+        microsoftAdminContext(tenant: unknown): Promise<import("./microsoft-admin.js").MicrosoftAdminContext | undefined>;
+        mcpChatContext(tenant: unknown): Promise<unknown>;
+      };
+      let cached = false, prompts = 0, offline = false;
+      let duringToken: (() => Promise<void>) | undefined;
+      const result = (account: typeof accounts[number]) => ({ account, tenantId: account.id, accessToken: "fixture-" + account.id });
+      internal.msalClientFor = () => ({
+        getTokenCache: () => ({ getAllAccounts: async () => cached ? accounts : [], getAccountByHomeId: async () => null, removeAccount: async () => {} }),
+        acquireTokenSilent: async ({ scopes, account }: { scopes: string[]; account: typeof accounts[number] }) => {
+          assert.deepEqual(scopes, [admin.url + "/MCP.Server.Access", admin.url + "/User.Read"]);
+          if (offline) throw new Error("ENOTFOUND");
+          await duringToken?.();
+          return result(account);
+        },
+      });
+      internal.interactiveSignIn = async () => { prompts++; cached = true; return result(accounts[0]!); };
+      const connected = async () => {
+        const server = (await store.listMcpServers())[0]!;
+        return server.auth === "microsoft-sign-in" && server.organization?.connected;
+      };
+      await store.installMcpServer(admin.id);
+      assert.equal(prompts, 1);
+      assert.equal(await connected(), true);
+      assert.equal(await internal.mcpChatContext(tenants[0]), undefined);
+      const { assistantMessage } = await store.sendIntuneChatMessage({ content: "Use Microsoft MCP Server for IT Admins to find enabled users in this organization." });
+      assert.match(assistantMessage.content, /Synthetic Example/);
+      const step = assistantMessage.steps?.find(step => step.originLabel === "mcp.svc.cloud.microsoft");
+      assert.equal(step?.sent, JSON.stringify({ relativeUrl: "/users" }));
+      assert.equal(assistantMessage.toolTrace?.[0]?.mcpSource, undefined);
+      const restored = await store.getIntuneChatMessages(assistantMessage.conversationId);
+      assert.equal(restored.at(-1)?.toolTrace?.[0]?.tool, "microsoft_graph_get");
+      await store.installMcpServer("test-docs");
+      const later = await store.sendIntuneChatMessage({ conversationId: assistantMessage.conversationId, content: "How do I troubleshoot that?" });
+      const blocked = later.assistantMessage.toolTrace?.find(t => t.mcpSource);
+      assert.equal(blocked?.mcpSource?.blocked, true);
+      assert.match(blocked!.error!, /tenant data from this conversation/);
+      const north = (await internal.microsoftAdminContext(tenants[0]))!;
+      assert.match((await north.call("microsoft_graph_get", { relativeUrl: "/users" })).text, /Synthetic Example/);
+      offline = true;
+      await assert.rejects(north.call("microsoft_graph_get", { relativeUrl: "/users" }), /network|internet|reach/i);
+      offline = false;
+      cached = false;
+      await assert.rejects(north.call("microsoft_graph_get", { relativeUrl: "/users" }), /Marketplace > Check connection/);
+      assert.equal(prompts, 1);
+      cached = true;
+      await store.setActiveTenant("South");
+      assert.equal(await connected(), false);
+      assert.equal(await internal.microsoftAdminContext(tenants[1]), undefined);
+      await assert.rejects(north.call("microsoft_graph_get", { relativeUrl: "/users" }), /connection changed/);
+      duringToken = async () => { duringToken = undefined; await store.setActiveTenant("North"); };
+      await assert.rejects(store.checkMcpServer(admin.id), /connection changed/);
+      await store.setActiveTenant("South");
+      assert.equal(await connected(), false);
+      await store.checkMcpServer(admin.id);
+      assert.equal(await connected(), true);
+      const south = (await internal.microsoftAdminContext(tenants[1]))!;
+      duringToken = async () => { duringToken = undefined; await store.setActiveTenant("North"); };
+      await assert.rejects(south.call("microsoft_graph_get", { relativeUrl: "/users" }));
+      await store.disconnectTenant("South");
+      const saved = await readFile(filePath, "utf8");
+      assert.deepEqual(JSON.parse(saved).mcpServers[admin.id].tenantIds, ["North"]);
+      assert.ok(!saved.includes("fixture-"));
+      await store.uninstallMcpServer(admin.id);
+      assert.equal(await internal.microsoftAdminContext(tenants[0]), undefined);
+    } finally { store.close(); await remote.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
   async function serve(handler: Parameters<typeof createServer>[1]): Promise<{ url: string; close: () => Promise<void> }> {
     const server = createServer(handler);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -437,7 +622,8 @@ describe("MCP host connection paths", () => {
 
 describe("MCP catalog", () => {
   it("lists eight public read-only references over HTTPS without sign-in", () => {
-    assert.deepEqual(MCP_CATALOG.map((entry) => mcpHost(entry.url)), [
+    const references = MCP_CATALOG.filter(entry => entry.auth === "none");
+    assert.deepEqual(references.map((entry) => mcpHost(entry.url)), [
       "learn.microsoft.com",
       "www.kqlsearch.com",
       "www.intuneautomation.com",
@@ -447,7 +633,7 @@ describe("MCP catalog", () => {
       "support-splashtopagenticpackr.splashtop.com",
       "mcp.endoflife.ai",
     ]);
-    for (const entry of MCP_CATALOG) {
+    for (const entry of references) {
       assert.equal(new URL(entry.url).protocol, "https:");
       assert.equal(entry.auth, "none");
       assert.equal(entry.readOnly, true);

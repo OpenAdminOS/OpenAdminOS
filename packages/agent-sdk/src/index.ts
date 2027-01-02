@@ -2001,6 +2001,7 @@ export type IntuneChatInvestigationToolName =
   | "query_drift"
   | "resolve_intune_access"
   | "web_search"
+  | MicrosoftAdminTool
   | SophosReadTool
   | SplashtopChatToolName
   | McpChatToolName;
@@ -2012,8 +2013,9 @@ export type IntuneChatInvestigationToolName =
  */
 export type McpChatToolName = `mcp__${string}`;
 
-/** How a catalog MCP server authenticates. Only public servers ship today. */
-export type McpServerAuth = "none";
+/** How a catalog MCP server authenticates. */
+export type McpServerAuth = "none" | "microsoft-sign-in";
+export type MicrosoftAdminTool = "microsoft_graph_suggest_queries" | "microsoft_graph_get" | "microsoft_graph_list_properties";
 
 export interface McpServerToolSummary {
   name: string;
@@ -2063,7 +2065,7 @@ interface McpServerSummaryBase {
 }
 
 export type McpServerSummary = McpServerSummaryBase & (
-  | { kind?: "remote"; url: string; host: string; readOnly: true; auth: McpServerAuth }
+  | { kind?: "remote"; url: string; host: string; readOnly: true; auth: McpServerAuth; organization?: { name: string; connected: boolean } }
   | {
       kind: "local";
       url?: never;

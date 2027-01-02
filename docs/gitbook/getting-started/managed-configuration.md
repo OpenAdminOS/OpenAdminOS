@@ -71,7 +71,7 @@ The JSON Schema is in the repository at [`schemas/policy.schema.json`](https://g
 | `allowedProviders` | List of provider ids | Only these providers are offered or selectable: in the first-run scan, Chat, Settings and the Run with menu. Any other provider is refused in the main process. |
 | `defaultProvider` | Provider id | The provider to use. Must be in `allowedProviders` when both are set. |
 | `defaultModel` | Model name | The model of `defaultProvider`, as the provider names it (for example `llama3.1:8b` in Ollama). Requires `defaultProvider`. |
-| `allowedPublicReferences` | List of public reference ids | Only these public references are shown in the Marketplace and used by Chat. An empty list `[]` allows none. Any other one is refused before anything is sent. |
+| `allowedPublicReferences` | List of remote MCP ids | Only these remote MCP entries are shown in the Marketplace and used by Chat. An empty list `[]` allows none. Any other one is refused before anything is sent. |
 | `appRegistration` | Object with `clientId`, optional `tenantId` and `label` | Your own Entra app registration, added to the saved registrations. `tenantId` is the Directory (tenant) ID or a verified domain, required for a single-tenant app. See [Own app registration](own-app-registration.md) for how to create it. |
 | `skipFirstRunScan` | `true` or `false` | With `true` and a `defaultProvider`, a fresh install checks only that provider at launch. When it is ready, the first-run model scan is skipped and the first run opens at Connect Microsoft 365, then Chat with the policy's model. When it is not ready, the scan runs as usual. |
 | `automaticNetworkRequests` | `"on"` or `"off"` | Controls background app update checks, automatic agent registry refreshes, automatic documentation index and embedding model downloads, llama.cpp downloads for pooled inference, and install-count pings. Manual update checks, registry refreshes and documentation index installation remain available. Schedules, tenant cache refreshes, connector deliveries and model checks you set up still run. |
@@ -88,6 +88,8 @@ The JSON Schema is in the repository at [`schemas/policy.schema.json`](https://g
 Provider ids: `ollama`, `apple-foundation` (Apple Intelligence), `windows-ai` (Windows AI, model `windows-language-model`), `lm-studio`, `lemonade`, `anthropic` (Claude Code), `openai` (Codex), `copilot` (GitHub Copilot CLI), `gemini` (Gemini CLI), `azure-openai`.
 
 Public reference ids: `microsoft-learn`, `kql-search`, `intuneautomation`, `release-communications`, `windowsforum`, `splashtop-kb` (Splashtop Docs, the Help Center search), `splashtop-packr-kb` (Splashtop Agentic Packr Docs), `endoflife-ai`.
+
+The same `allowedPublicReferences` list controls `microsoft-it-admins`, the [Microsoft MCP Server for IT Admins](../features/marketplace.md#microsoft-mcp-server-for-it-admins). It reads tenant data. Allowing the listing still requires the admin to connect each organization and grant Microsoft consent.
 
 ### Locked and unlocked settings
 

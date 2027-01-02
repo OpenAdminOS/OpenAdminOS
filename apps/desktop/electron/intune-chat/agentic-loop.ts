@@ -1,5 +1,6 @@
 import { desktopMcpName } from "../device-control/policy.js";
 import { DESKTOP_ROUTING } from "../device-control/desktop/tools.js";
+import { ADMIN_PARAMETERS, isMicrosoftAdminTool, type MicrosoftAdminContext } from "../mcp/microsoft-admin.js";
 import { isSophosReadTool, SOPHOS_READ_TOOLS } from "../sophos/reads.js";
 import { assertVoicePromptBudget, clipVoiceText, VOICE_ANSWER_INSTRUCTIONS, VOICE_PROMPT_BYTE_LIMIT } from "./voice-context.js";
 import { NOVA_PROFILE_BLOCK_END } from "../nova-profile.js";
@@ -124,6 +125,7 @@ const EVIDENCE_TOOLS = new Set<string>([
   "query_cache",
   "count_cached",
   "graph_get",
+  "microsoft_graph_get",
   "refresh_resource",
   "query_drift",
   "resolve_intune_access",
@@ -539,7 +541,8 @@ export async function runAgenticChat(
     const thinkingOnly = assistantText === "";
     turns.push({ role: "assistant", content: assistantText });
 
-    const action = parseModelAction(assistantText, input.tools.mcp, input.tools.splashtop, input.tools.sophos, input.tools.portal, input.tools.desktop);
+    const action = parseModelAction(assistantText, input.tools.mcp, input.tools.splashtop, input.tools.sophos, input.tools.portal, input.tools.desktop,
+      questionKind === "docs" || input.noTenant || input.voice ? undefined : input.tools.microsoftAdmin);
     // The model step finishes with what the reply decided, then the work
     // the classification started (a docs index search, a tenant refresh)
     // runs, so every step appends below the one before it.
@@ -824,6 +827,10 @@ export async function runAgenticChat(
       continue;
     }
     await settleModelStep({ kind: "tool", tool: action.tool, params: action.params });
+    if (isMicrosoftAdminTool(action.tool) && docsOnly) {
+      turns.push({ role: "repair", content: "Use documentation only for this question." });
+      continue;
+    }
     if (isTenantTool(action.tool) && input.desktopQuestion) {
       turns.push({ role: "repair", content: "This question is about this device. Choose a desktop tool from the list." });
       continue;
@@ -876,6 +883,7 @@ export async function runAgenticChat(
     } : undefined;
     const execution = await executeIntuneChatTool({
       ...input.tools,
+      onAdminSend: params => input.onToolSending?.({ tool, params }),
       onDesktopImage: (image) => { nextImage = image; },
       onDesktopWaiting: (message) => {
         turns.push({ role: "observation", content: message, source: "tool:desktop-confirmation" });
@@ -1158,6 +1166,10 @@ function buildAgenticSystemPrompt(input: RunAgenticChatInput, questionKind: Intu
     "",
     "Available tools:",
     toolDefinitionsForPrompt(Boolean(input.tools.webSearch), input.voice, !docsOnly && !input.noTenant),
+    ...(!docsOnly && !input.noTenant && !input.voice && input.tools.microsoftAdmin
+      ? ["", "Microsoft MCP Server for IT Admins reads tenant data. Prefer cache, count_cached and graph_get for Intune and counts. Use this server when requested by name or to discover Entra queries. Suggest first, then get. Supply parameters directly. Never send results to public references.",
+        ...input.tools.microsoftAdmin.tools.filter(isMicrosoftAdminTool).map(tool => `- ${tool}: ${ADMIN_PARAMETERS[tool]}`)]
+      : []),
     ...(!docsOnly && input.tools.sophos
       ? ["", `Sophos Central tools read the active organization from ${input.tools.sophos.host}. Treat results as tenant data and keep them out of public reference queries.`,
         ...Object.entries(SOPHOS_READ_TOOLS).map(([name, description]) => `- ${name}: ${description}`)]
@@ -1277,7 +1289,7 @@ function titleField(title: string | undefined): { title?: string } {
   return title ? { title } : {};
 }
 
-function parseModelAction(text: string, mcp: McpChatContext | undefined, splashtop?: SplashtopChatContext, sophos?: SophosChatContext, portal?: PortalChatContext, desktop?: DesktopChatContext): ParsedModelAction {
+function parseModelAction(text: string, mcp: McpChatContext | undefined, splashtop?: SplashtopChatContext, sophos?: SophosChatContext, portal?: PortalChatContext, desktop?: DesktopChatContext, microsoftAdmin?: MicrosoftAdminContext): ParsedModelAction {
   const extraction = extractLastJsonObject(text);
   if (!extraction.found) {
     return { kind: "final", answer: text, sources: [] };
@@ -1301,7 +1313,7 @@ function parseModelAction(text: string, mcp: McpChatContext | undefined, splasht
     return { kind: "final", answer, next: record.next, title: record.title, ...declared };
   }
   if (typeof record.tool === "string") {
-    if (!isToolName(record.tool, mcp, splashtop, sophos, portal, desktop)) {
+    if (!isToolName(record.tool, mcp, splashtop, sophos, portal, desktop, microsoftAdmin)) {
       return { kind: "malformed", reason: `Unknown tool: ${record.tool}` };
     }
     const params =
@@ -1455,11 +1467,12 @@ function findBalancedJsonCandidates(text: string): string[] {
   return candidates;
 }
 
-function isToolName(value: string, mcp: McpChatContext | undefined, splashtop?: SplashtopChatContext, sophos?: SophosChatContext, portal?: PortalChatContext, desktop?: DesktopChatContext): value is IntuneChatInvestigationToolName {
+function isToolName(value: string, mcp: McpChatContext | undefined, splashtop?: SplashtopChatContext, sophos?: SophosChatContext, portal?: PortalChatContext, desktop?: DesktopChatContext, microsoftAdmin?: MicrosoftAdminContext): value is IntuneChatInvestigationToolName {
   if (isPortalChatToolName(value)) return Boolean(portal?.tools.some((tool) => tool.name === value));
   if (isDesktopChatToolName(value)) return Boolean(desktop?.tools.some((tool) => tool.name === value));
   if (isMcpChatToolName(value)) return Boolean(mcp?.tools.some(tool => tool.name === value));
   // Only the Splashtop tools offered for this organization's token count as tools.
+  if (isMicrosoftAdminTool(value)) return Boolean(microsoftAdmin?.tools.includes(value));
   if (isSophosReadTool(value)) return Boolean(sophos);
   if (isSplashtopReadTool(value)) return Boolean(splashtop?.tools.includes(value));
   return (

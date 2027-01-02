@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createMockAppState } from "../test/test-utils";
+import { createMockAppState, createMockMcpServers } from "../test/test-utils";
 import { deriveDataBoundary } from "./data-boundary";
 import type { ProviderSummary } from "../shared/openAdminOS";
 
@@ -31,4 +31,25 @@ it("shows Ollama Cloud in the strip for remote aliases and cloud tags, and local
     });
   }
   expect(boundary("llama3.1")).toMatchObject({ kind: "local", model: "llama3.1" });
+});
+
+it("separates signed-in Graph queries from filtered public queries", () => {
+  const host = "mcp.svc.cloud.microsoft";
+  const server = {
+    ...createMockMcpServers()[0]!, id: "microsoft-it-admins", auth: "microsoft-sign-in" as const, host,
+    organization: { name: "North", connected: true }, installed: true, enabled: true,
+    tools: [{ name: "microsoft_graph_get", description: "Read" }],
+  };
+  const state = createMockAppState({ mcpServers: [server] });
+  const boundary = deriveDataBoundary(state);
+  expect(boundary.tooltip).toContain(host);
+  expect(boundary.tooltip).toContain("tenant names and IDs");
+  expect(boundary.tooltip).not.toMatch(/filter blocks|current question only/);
+  const mixed = deriveDataBoundary({ ...state, mcpServers: [server, { ...createMockMcpServers()[0]!, installed: true, enabled: true }] });
+  expect(mixed.tooltip).toContain("Public reference queries");
+  expect(mixed.tooltip).toContain("sent to learn.microsoft.com.");
+  for (const patch of [{ enabled: false }, { organization: { name: "South", connected: false } }, { missingTools: ["microsoft_graph_get"] }]) {
+    expect(deriveDataBoundary({ ...state, mcpServers: [{ ...server, ...patch }] }).tooltip).not.toContain(host);
+  }
+  expect(deriveDataBoundary({ ...state, chatToolUse: { available: false, notice: "Model too small" } }).tooltip).not.toContain(host);
 });

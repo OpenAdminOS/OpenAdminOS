@@ -387,6 +387,15 @@ test("restores Graph path and filter values using the destination syntax", () =>
   assert.equal(JSON.parse(reply).params.query.$filter, "userPrincipalName eq 'adele.o''vance@contoso.com'");
 });
 
+test("restores Microsoft admin Graph literals without injecting a second query parameter", () => {
+  const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+  session.prepare({ prompt: JSON.stringify({ userPrincipalName: "o'neal&x=y@example.invalid" }) });
+  const reply = session.restore(JSON.stringify({ tool: "microsoft_graph_get", params: {
+    relativeUrl: "/users?$filter=userPrincipalName eq 'USER_1'",
+  } }));
+  assert.equal(JSON.parse(reply).params.relativeUrl, "/users?$filter=userPrincipalName eq 'o%27%27neal%26x%3Dy%40example.invalid'");
+});
+
 test("streaming holds back partial placeholders and derives deltas from restored text", async () => {
   const mock: RunLlmApi = {
     available: true,
