@@ -85,7 +85,7 @@ A policy in report-only mode evaluates and logs, but it does not enforce its gra
 
 Microsoft's guidance for rolling out a policy is to create it in report-only mode first, review the impact, and only then move the toggle to On. Microsoft also warns that editing an existing policy from On to Report-only disables its enforcement. A review should therefore never suggest flipping an enforced policy to report-only to test a change. Test a proposed edit as a new report-only copy instead, and keep the enforced policy in place while you check. A report-only policy that requires a compliant device can still prompt users on macOS, iOS and Android to select a device certificate. Note that Microsoft documents one blind spot: report-only mode does not evaluate policies scoped to User Actions, such as registering security info, so test those with a separately scoped pilot group instead.
 
-For the sign-in side of this, see [How to explain failed Entra sign-ins and Conditional Access results with an AI agent](https://www.openadminos.com/blog/explain-failed-entra-sign-ins-conditional-access), which covers per-policy results and report-only results in the sign-in logs.
+For the sign-in side of this, see [Entra sign-in error codes explained](/blog/explain-failed-entra-sign-ins-conditional-access), which covers per-policy results and report-only results in the sign-in logs.
 
 ## How policies add up
 

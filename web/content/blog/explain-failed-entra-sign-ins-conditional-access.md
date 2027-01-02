@@ -1,27 +1,66 @@
 ---
 status: published
-title: "How to explain failed Entra sign-ins and Conditional Access results with an AI agent"
-seo_title: "Entra sign-in error codes: AADSTS130004, 70046, 53009"
+title: "Entra sign-in error codes explained: failed sign-ins and Conditional Access results"
+seo_title: "Entra sign-in error codes: 53009, 70046, 130004 and more"
 slug: "explain-failed-entra-sign-ins-conditional-access"
-description: "Read Entra sign-in error codes such as AADSTS130004, 70046, 50125 and 53009 with Microsoft's own text, then check Conditional Access results per policy."
+description: "Look up Entra sign-in error codes such as 53009, 70046, 50097 and AADSTS130004: what Microsoft says, which are only interrupts, and what to check first."
 published_at: "2026-12-25"
-updated_at: "2026-12-30"
+updated_at: "2027-01-02"
 primary_keyword: "explain failed Entra sign-ins"
 secondary_keywords:
   - "Conditional Access sign-in failure"
   - "Entra sign-in logs error codes"
   - "AADSTS130004"
   - "Entra error 70046"
+  - "error code 53009"
   - "Conditional Access report-only results"
   - "AADSTS53003 blocked by Conditional Access"
   - "AI agent for Entra sign-in logs"
 ---
 
-# How to explain failed Entra sign-ins and Conditional Access results with an AI agent
+# Entra sign-in error codes explained: failed sign-ins and Conditional Access results
 
-To explain a failed Entra sign-in, start with the sign-in log entry: the error code, the app and resource, the client, the device and location, and the Conditional Access result for each policy that was evaluated. Read the per-policy result, not only the overall status, and treat the error code as a lead rather than a verdict. A read-only AI agent can group many failures and summarize a policy set, but it works from the fields it is given and cannot prove a root cause. The two OpenAdminOS reference agents described below read sign-in logs and Conditional Access policies and change nothing in the tenant.
+To look up an Entra sign-in error code, find the number in the two tables below. They give Microsoft's text for each code and what to check first. Microsoft lists codes 53000 to 53004 and 53009 as Conditional Access codes. Codes such as 50097, 50125 and 90135 are interrupts or user choices, and do not by themselves mean that a Conditional Access policy blocked the user. Then open the sign-in log entry and read the Conditional Access result for each policy, because the code alone does not prove a cause.
 
-The Microsoft behavior in this guide was checked against Microsoft Learn on 2026-12-25. The error code reference, the Conditional Access troubleshooting page and Microsoft's own error lookup were read again on 2026-12-30. Microsoft changes these pages, so re-check them before you build a process on them.
+The second half of this guide covers the evidence in the log entry and how a read-only AI agent can group many failures. The two OpenAdminOS reference agents described there read sign-in logs and Conditional Access policies and change nothing in the tenant.
+
+The error codes were checked against Microsoft's reference page and error lookup on 2027-01-02. The other Microsoft behavior was checked on 2026-12-25. Microsoft changes these pages, so re-check them before you build a process on them.
+
+## Entra sign-in error codes from Conditional Access
+
+Read a code as a lead, not a verdict. Microsoft writes these codes with the prefix `AADSTS` followed by the number, for example `AADSTS53002`. Microsoft lists these Conditional Access related codes:
+
+| Code | Microsoft's string | Microsoft's description |
+| --- | --- | --- |
+| 53000 | DeviceNotCompliant | A Conditional Access policy requires a compliant device, and the device isn't compliant |
+| 53001 | DeviceNotDomainJoined | A Conditional Access policy requires a domain joined device, and the device isn't domain joined |
+| 53002 | ApplicationUsedIsNotAnApprovedApp | The app used isn't an approved app for Conditional Access; the user needs to use an app from the list of approved apps |
+| 53003 | BlockedByConditionalAccess | Access has been blocked by Conditional Access policies, and the access policy does not allow token issuance |
+| 53004 | ProofUpBlockedDueToRisk | User needs to complete the multifactor authentication registration process before accessing the content. Microsoft's error lookup adds the reason: multifactor authentication methods cannot be configured due to suspicious activity |
+| 53009 | Application needs to enforce Intune protection policies | Listed in Microsoft's Conditional Access troubleshooting table. Microsoft's error lookup returns the same message and no remediation. The reference page does not list this code, and no description beyond the message is available |
+
+Other frequent codes in the same log are credential mistakes or authentication prompts rather than hard Conditional Access blocks. Microsoft says `AADSTS50126` (invalid username or password) is expected to show up "due to users making mistakes", and that `AADSTS50158` (an external security challenge) "alone doesn't indicate a failure on your users' part to sign in". `AADSTS50076` and `AADSTS50074` mean that multifactor authentication is required (which can itself come from a Conditional Access policy, per-user enforcement or a new location) or was not passed. A count of failures by code therefore mixes hard blocks with ordinary prompts and credential errors, so read the top codes before drawing a conclusion.
+
+Microsoft also warns that error codes and messages are subject to change, that this documentation should never be used by the client itself, and that apps which depend on the error text or number "will be broken over time". Treat a code as a pointer into the log entry and use [Microsoft's error lookup](https://login.microsoftonline.com/error) for the current description. Add `?code=<number>` to its address, for example [error?code=130004](https://login.microsoftonline.com/error?code=130004).
+
+### Sign-in error codes that are easy to misread
+
+The table below uses Microsoft's [error code reference](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes) and Microsoft's own lookup. Error 70046 and error 90135 are only in the lookup, not on the reference page. Both were read on 2027-01-02. The last column states only what follows from Microsoft's text. Where Microsoft gives no remediation, the table says so.
+
+| Code | What Microsoft says | What to check first |
+| --- | --- | --- |
+| 130004 | NgcKeyNotFound: the user principal doesn't have the NGC ID key configured | Microsoft gives no remediation. Open the failed entry and note the user, the app and the device. |
+| 70046 | The session has expired or is invalid due to re-authentication checks by Conditional Access | Microsoft gives no remediation. Read the Conditional Access tab of the entry for the policies that were evaluated. See [errors 70046, 70043 and 50078](/blog/entra-error-70046-70043-50078-session-expired). |
+| 70043 | BadTokenDueToSignInFrequency: the refresh token has expired or is invalid due to sign-in frequency checks by Conditional Access | Microsoft gives no remediation. Check which sign-in frequency policy applied to the user and the app. |
+| 50078 | UserStrongAuthExpired: the presented multifactor authentication has expired due to policies configured by the administrator, and the user must refresh it | Check whether the user completed multifactor authentication afterwards, and whether a session policy applied. |
+| 50142 | Password change is required due to a Conditional Access policy | Microsoft gives no remediation. Read the Conditional Access tab for the policy that requires the password change. |
+| 50125 | PasswordResetRegistrationRequiredInterrupt: sign-in was interrupted because of a password reset or password registration entry. Authentication was blocked because the user needs to provide password reset information, and the next interactive sign-in asks for it. | Check whether an interactive sign-in by the same user follows. Microsoft says the app should trigger it next. |
+| 50097 | DeviceAuthenticationRequired: device authentication is required. Microsoft says this is not an error but an interrupt, caused by a Conditional Access policy or by an app or resource that requested the device ID in a token. | Check the log for whether the device authentication challenge passed or failed. The code alone is not a failure by the user. |
+| 90135 | The user decided not to continue the authentication. No remediation is required. | Nothing to fix. Microsoft says no remediation is required, so read it as a choice by the user and not as a policy block. |
+| 90094 | AdminConsentRequired: administrator consent is required | Check whether an admin has granted consent to the app. See [how to fix admin consent errors](/blog/fix-admin-consent-errors-ai-app-microsoft-graph) and [consent and sign-in errors](https://docs.openadminos.com/troubleshooting/consent-errors). |
+| 90095 | AdminConsentRequiredRequestAccess: in the admin consent workflow, an interrupt that tells the user to ask the admin for consent | Microsoft gives no remediation. Check whether the user submitted an admin consent request. See [consent and sign-in errors](https://docs.openadminos.com/troubleshooting/consent-errors). |
+| 530035 | BlockedBySecurityDefaults: access was blocked by security defaults because the request used legacy authentication or was deemed unsafe by the security defaults policies | Check the `clientAppUsed` value of the entry for a legacy client, and check whether security defaults are on for the tenant. |
+| 50053 | Two possible reasons: IdsLocked, where the account is locked after too many sign-ins with an incorrect user ID or password, or a sign-in from an IP address with malicious activity | Microsoft says to find the failed sign-in with error code 50053 in the sign-in logs and read its **Failure reason**. The error code reference names Cloud Application Administrator as the minimum role for this check, while Microsoft's activity log page names Reports Reader as the least privileged role for the logs. |
 
 ## What evidence an explanation needs
 
@@ -63,39 +102,6 @@ Four rules follow from that table.
 4. In Graph, Microsoft says to send the `Prefer: include-unknown-enum-members` request header to get the four `reportOnly` values, because they belong to an evolvable enum. Microsoft's documentation describes "Report-only: User action required" in the portal and lists `reportOnlyInterrupted` in Graph, so check which label your tool shows before you compare the two.
 
 Microsoft also states that Conditional Access policies only apply when all conditions are satisfied or not configured. When a policy shows `notApplied`, the useful question is which condition was not met: the user, the app, the platform, the location, the device or the client type.
-
-## Read the error code as a lead, not a verdict
-
-Error codes shown in the sign-in log appear with the prefix `AADSTS` in the browser. Microsoft lists these Conditional Access related codes:
-
-| Code | Microsoft's string | Microsoft's description |
-| --- | --- | --- |
-| 53000 | DeviceNotCompliant | A Conditional Access policy requires a compliant device, and the device isn't compliant |
-| 53001 | DeviceNotDomainJoined | A Conditional Access policy requires a domain joined device, and the device isn't domain joined |
-| 53002 | ApplicationUsedIsNotAnApprovedApp | The app used isn't an approved app for Conditional Access; the user needs to use an app from the list of approved apps |
-| 53003 | BlockedByConditionalAccess | Access has been blocked by Conditional Access policies, and the access policy does not allow token issuance |
-| 53004 | ProofUpBlockedDueToRisk | User needs to complete the multifactor authentication registration process before accessing the content |
-| 53009 | Application needs to enforce Intune protection policies | Listed in Microsoft's Conditional Access troubleshooting table. Microsoft's error lookup returns the same message and no remediation. The reference page does not list this code, and no description beyond the message is available |
-
-Other frequent codes in the same log are credential mistakes or authentication prompts rather than hard Conditional Access blocks. Microsoft says `AADSTS50126` (invalid username or password) is expected to show up "due to users making mistakes", and that `AADSTS50158` (an external security challenge) "alone doesn't indicate a failure on your users' part to sign in". `AADSTS50076` and `AADSTS50074` mean that multifactor authentication is required (which can itself come from a Conditional Access policy, per-user enforcement or a new location) or was not passed. A count of failures by code therefore mixes hard blocks with ordinary prompts and credential errors, so read the top codes before drawing a conclusion.
-
-Microsoft also warns that error codes and messages are subject to change, that this documentation should never be used by the client itself, and that apps which depend on the error text or number "will be broken over time". Treat a code as a pointer into the log entry and use [Microsoft's error lookup](https://login.microsoftonline.com/error) for the current description. Add `?code=<number>` to its address, for example [error?code=130004](https://login.microsoftonline.com/error?code=130004).
-
-### Sign-in error codes that are easy to misread
-
-The table below uses Microsoft's [error code reference](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes) and Microsoft's own lookup. Error 70046 and error 90135 are only in the lookup, not on the reference page. Both were read on 2026-12-30. The last column states only what follows from Microsoft's text. Where Microsoft gives no remediation, the table says so.
-
-| Code | What Microsoft says | What to check first |
-| --- | --- | --- |
-| 130004 | NgcKeyNotFound: the user principal doesn't have the NGC ID key configured | Microsoft gives no remediation. Open the failed entry and note the user, the app and the device. |
-| 70046 | The session has expired or is invalid due to re-authentication checks by Conditional Access | Microsoft gives no remediation. Read the Conditional Access tab of the entry for the policies that were evaluated. |
-| 50125 | PasswordResetRegistrationRequiredInterrupt: sign-in was interrupted because of a password reset or password registration entry. The user needs to provide password reset information, and the next interactive sign-in asks for it. | Check whether an interactive sign-in by the same user follows. Microsoft says the app should trigger it next. |
-| 50097 | DeviceAuthenticationRequired: device authentication is required. Microsoft says this is not an error but an interrupt, caused by a Conditional Access policy or by an app or resource that requested the device ID in a token. | Check the log for whether the device authentication challenge passed or failed. The code alone is not a failure by the user. |
-| 90135 | The user decided not to continue the authentication. No remediation is required. | Nothing to fix. Microsoft says no remediation is required, so read it as a choice by the user and not as a policy block. |
-| 90094 | AdminConsentRequired: administrator consent is required | Check whether an admin has granted consent to the app. See [how to fix admin consent errors](/blog/fix-admin-consent-errors-ai-app-microsoft-graph) and [consent and sign-in errors](https://docs.openadminos.com/troubleshooting/consent-errors). |
-| 90095 | AdminConsentRequiredRequestAccess: in the admin consent workflow, an interrupt that tells the user to ask the admin for consent | Microsoft gives no remediation. The user was told to ask an admin for consent, so look for that request. See [consent and sign-in errors](https://docs.openadminos.com/troubleshooting/consent-errors). |
-| 530035 | BlockedBySecurityDefaults: access was blocked by security defaults because the request used legacy authentication or was deemed unsafe by the security defaults policies | Check the `clientAppUsed` value of the entry for a legacy client, and check whether security defaults are on for the tenant. |
-| 50053 | Two possible reasons: IdsLocked, where the account is locked after too many sign-ins with an incorrect user ID or password, or a sign-in from an IP address with malicious activity | Microsoft says to find the failed sign-in with error code 50053 in the sign-in logs and read its **Failure reason**. The error code reference names Cloud Application Administrator as the minimum role for this check, while Microsoft's activity log page names Reports Reader as the least privileged role for the logs. |
 
 ## Check access first: license, roles and retention
 
@@ -169,7 +175,7 @@ To review the whole policy set for coverage gaps and exclusions, see [Review Con
 
 ## Microsoft sources
 
-These Microsoft Learn pages were read on 2026-12-25. The error code reference, the Conditional Access troubleshooting page and Microsoft's error lookup were read again on 2026-12-30.
+These Microsoft Learn pages were read on 2026-12-25. The error code reference, the Conditional Access troubleshooting page and Microsoft's error lookup were read again on 2027-01-02.
 
 - [Graph: signIn resource](https://learn.microsoft.com/en-us/graph/api/resources/signin)
 - [Graph: signInStatus resource](https://learn.microsoft.com/en-us/graph/api/resources/signinstatus)
@@ -201,9 +207,13 @@ Microsoft lists it as BlockedByConditionalAccess: access has been blocked by Con
 
 Microsoft's reference page lists it as NgcKeyNotFound: the user principal doesn't have the NGC ID key configured. Microsoft's error lookup returns a similar message and gives no remediation, either. Start with the failed sign-in entry and note the user, the app and the device.
 
+### What does error code 53009 mean?
+
+Microsoft's text is: application needs to enforce Intune protection policies. It is listed in Microsoft's Conditional Access troubleshooting table and in the error lookup, without a remediation. Open the Conditional Access tab of the sign-in entry, find the policy with a `failure` result and read its grant controls. Our suggestion for the next check is whether an Intune app protection policy covers that app and user.
+
 ### What does error 70046 mean?
 
-Microsoft's error lookup says: the session has expired or is invalid due to re-authentication checks by Conditional Access. The code is not on Microsoft's reference page, and the lookup gives no remediation. Open the Conditional Access tab of the sign-in entry and read the per-policy results.
+Microsoft's error lookup says: the session has expired or is invalid due to re-authentication checks by Conditional Access. The code is not on Microsoft's reference page, and the lookup gives no remediation. Open the Conditional Access tab of the sign-in entry and read the per-policy results. For the related session codes, see [Entra sign-in errors 70046, 70043 and 50078](/blog/entra-error-70046-70043-50078-session-expired).
 
 ### Does a report-only failure mean the user was blocked?
 
